@@ -98,6 +98,7 @@ impl<'a> Compiler<'a> {
             out.push(format!("(elem declare func {})", in_table.join(" ")));
         }
         out.extend(self.i32_text());
+        out.extend(self.text_same().map(String::from));
         out.extend(self.segment_lines(oxc_span::Span::default())?);
         let strings = self.string_imports();
         if !strings.is_empty() {
