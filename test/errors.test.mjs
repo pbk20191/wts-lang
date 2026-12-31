@@ -133,8 +133,8 @@ lang('errors: at most 20, and how many more', () => {
   assert.equal(lines[20], 'and 5 more');
 });
 
-// the editor's server is for Node alone (as test/lsp.test.mjs)
-test('errors: the language server is told what wtsc prints, all of it', { skip: skip || (process.versions.bun && 'Node alone') }, () => {
+// the editor's server is for Node alone (as test/lsp.test.mjs: not in Bun, not in a browser)
+test('errors: the language server is told what wtsc prints, all of it', { skip: skip || ((globalThis.Bun || !process.versions?.node) && 'Node alone') }, () => {
   const f = resolve(OUT, `worker_many${SUBSET_EXT}`);
   writeFileSync(f, 'export function f(x: i32): i32 {\n  let a: i32 = "text";\n  let c: i32 = a + 1;\n  return x + q;\n}\nexport function g(): i32 { return 1 + "s"; }\n');
   const cli = spawnSync(BIN, ['build', f, '-o', resolve(OUT, 'worker_many.wat')], { encoding: 'utf8', env: { ...process.env, WTSC_CACHE: 'off' } });
