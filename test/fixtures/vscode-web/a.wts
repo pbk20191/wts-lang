@@ -1,0 +1,3 @@
+import { h } from './b';
+import { k } from './c';
+export function run(): f64 { return h(1) + k(); }

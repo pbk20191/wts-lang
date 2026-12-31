@@ -71,6 +71,13 @@ export class WtsServer {
     this.x.wtsc_lsp_again();
   }
 
+  /** The binary of a WAT, with no pass of wasm-opt: { ok, bytes } or { ok: false, text }. */
+  wat(text) {
+    const code = this.x.wtsc_wat(...this.put(text));
+    if (code !== 0) return { ok: false, text: this.out() };
+    return { ok: true, bytes: new Uint8Array(this.x.memory.buffer, this.x.wtsc_out_ptr(), this.x.wtsc_out_len()).slice() };
+  }
+
   /** `wtsc <entries> [--import name=path ..]`: { ok, text }, the WAT or what is wrong. Flags: 1 --export-all, 2 -g, 4 --reporter. */
   compile(entries, imports = [], flags = 0) {
     for (const [name, path] of imports) this.x.wtsc_import(...this.put(name), ...this.put(path));

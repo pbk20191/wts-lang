@@ -1,0 +1,1 @@
+export function h(x: i32): f64 { return x + 1.5; }

@@ -81,7 +81,7 @@ function workers(made) {
       const self = { postMessage: (data) => setImmediate(() => this.onmessage?.({ data: structuredClone(data) })) };
       const context = vm.createContext({ self, WebAssembly, TextEncoder, TextDecoder, setTimeout, clearTimeout, console, structuredClone, Promise, Uint8Array });
       vm.runInContext(readFileSync(file, 'utf8'), context, { filename: file });
-      this.self = self;
+      Object.assign(this, { self, context });
       made.push(this);
     }
     postMessage(data) { setImmediate(() => this.self.onmessage?.({ data: structuredClone(data) })); }
@@ -116,6 +116,18 @@ test('VS Code for the Web: the server in a web worker shows what is wrong in the
   e.change(uri('a'), lines.a.replace('h(1)', 'h(true)'), 2);
   const now = await e.until(() => e.shown.get(uri('a').toString())?.length && e.shown.get(uri('a').toString()), 'what is wrong after the change');
   assert.equal(now[0].range.start.line, 2);
+  // a fault of the compiler stops the instance: here a real trap (a read outside its memory) in the next call. The question that met
+  // it is answered with an error, the server starts again with the files and the documents as they are, and answers the next one.
+  vm.runInContext('{ const broken = server; server.message = () => broken.x.wtsc_file(0xfffffff0, 64, 0, 0); }', made[0].context);
+  e.shown.clear();
+  assert.equal(await e.providers.Hover.provideHover(e.vscode.workspace.textDocuments[0], new Position(2, 36)), null);
+  assert.ok(e.log.some((t) => /the compiler failed \(.*out of bounds.*\); the server starts again/i.test(t)), e.log.join(''));
+  const again = await e.until(() => e.shown.get(uri('a').toString())?.length && e.shown.get(uri('a').toString()), 'what is wrong, told again after the start');
+  assert.equal(again[0].range.start.line, 2, 'of the text as it was changed, not as it lies');
+  assert.ok(e.shown.get(uri('b').toString())?.length, 'and in b.wts');
+  e.change(uri('a'), lines.a, 3);
+  await e.until(() => e.shown.get(uri('a').toString())?.length === 0, 'the change after the start is looked at');
+  assert.match((await e.providers.Hover.provideHover(e.vscode.workspace.textDocuments[0], new Position(2, 36))).contents.value, /function h\(x: i32\): f64/);
   module.exports.deactivate();
   delete globalThis.Worker;
   assert.equal(made.length, 1);
