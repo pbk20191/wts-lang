@@ -37,13 +37,14 @@ impl<'a> Compiler<'a> {
     /// The lines of such variables. They come after the tables of methods, which they name.
     pub fn full_globals(&mut self, out: &mut Vec<String>) -> Res<()> {
         for g in self.globals.clone() {
-            if !self.starts_full(&g) || self.foreign.globals.contains_key(&g.name) {
+            if !self.starts_full(&g) || self.foreign.globals.contains_key(&g.name) || self.imported_from(g.span, &g.name).is_some() {
                 continue;
             }
             let init = g.init.expect("starts full");
             let v = self.at_the_top(init, &g.ty, &HashMap::new())?;
             let ty = self.types.wasm(&g.ty);
-            out.push(if g.constant { format!("(global ${} {ty} {})", g.name, v.0) } else { format!("(global ${} (mut {ty}) {})", g.name, v.0) });
+            let export = self.export_to_others(g.span, &g.name).map_or(String::new(), |k| format!(" (export \"{k}\")"));
+            out.push(if g.constant { format!("(global ${}{export} {ty} {})", g.name, v.0) } else { format!("(global ${}{export} (mut {ty}) {})", g.name, v.0) });
             self.full.insert(g.name.clone());
         }
         Ok(())

@@ -67,6 +67,7 @@ pub mod temporary;
 pub mod top;
 pub mod tuning;
 pub mod types;
+pub mod units;
 pub mod untaken;
 pub mod variables;
 pub mod vectorize;

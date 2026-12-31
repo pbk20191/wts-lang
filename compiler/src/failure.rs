@@ -117,7 +117,9 @@ impl<'a> Compiler<'a> {
     pub fn number_sites(&mut self, mut module: String) -> String {
         self.sites.sort_by_key(|s| s.at.start);
         let taken: Vec<_> = self.sites.iter().filter_map(|s| s.code).collect();
-        let mut free = (1..).filter(|n| !taken.contains(n));
+        // a build by modules: each module has numbers of its own (units.rs)
+        let base = self.units.as_ref().map_or(0, |u| u.code_base as i32);
+        let mut free = (base + 1..).filter(|n| !taken.contains(n));
         for s in self.sites.iter_mut().filter(|s| s.code.is_none()) {
             let n = free.next().expect("there are more numbers than places");
             s.code = Some(n);

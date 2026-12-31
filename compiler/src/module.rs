@@ -77,7 +77,7 @@ pub struct Module<'a> {
     /// For each class the first by name of those that are the same Wasm type (groups.rs).
     pub same: Option<Rc<[usize]>>,
     /// Globals of declared modules that have no binary.
-    imported: HashMap<Rc<str>, From<'a>>,
+    pub imported: HashMap<Rc<str>, From<'a>>,
     imported_order: Vec<Rc<str>>,
     /// Globals of ours with `Exported<..>`: the name in the module, the name of the export.
     exported: Vec<(Rc<str>, String)>,

@@ -174,6 +174,9 @@ impl<'a> Compiler<'a> {
     pub fn declare_implements(&mut self, class: ClassId) -> Res<()> {
         for i in &self.classes[class].decl.implements {
             let id = self.interface_named(&i.expression, i.type_arguments.as_deref())?;
+            if self.imported_from(self.classes[class].decl.span, "").is_none() {
+                self.interface_of_this_module(id, i.span)?;
+            }
             self.classes[class].implements.push(id);
         }
         Ok(())
@@ -314,6 +317,7 @@ impl<'a> Compiler<'a> {
         let Some((slot, m)) = self.asked(interface, name) else {
             return self.fail(e.span, format!("{name} is not a method of {}", self.interfaces[interface].me.name));
         };
+        self.interface_of_this_module(interface, e.span)?;
         let args = self.given(e.span, &m.params, &e.arguments)?.join(" ");
         Ok(self.call_slot(interface, &slot, &m, &object, &args))
     }
@@ -331,6 +335,12 @@ impl<'a> Compiler<'a> {
     }
 
     fn call_slot(&mut self, interface: InterfaceId, slot: &str, m: &Asked<'a>, object: &Value, args: &str) -> Value {
+        // a getter or a setter of another module's interface (units.rs): told where the interface is
+        if let Err(e) = self.interface_of_this_module(interface, self.interfaces[interface].decl.span)
+            && !self.errors.contains(&e)
+        {
+            self.errors.push(e);
+        }
         let code = match self.answers(interface, m.name).as_slice() {
             [] => format!("(call_ref $method.{}.t {} {args} (ref.null nofunc))", m.kind, object.code),
             // settled when the module is whole: where no object of such a class is made, nothing answers (answered)

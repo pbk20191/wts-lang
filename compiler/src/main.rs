@@ -36,6 +36,9 @@ wtsc build <source.EXT..> [-o out.wat] [--export-all] [--reporter]       the sam
     --meta <file>: written, what the one who loads the module has to know and the binary does not say, as JSON: the features, the
         imports and exports with the types of the source, which of them are async (JSPI), the defaults, the memories
     --names <file>: written, the names of the classes: a list, typeId<C>() is the place in it
+wtsc build --modules <source.EXT..> -o <out/ | a.wasm | a.wat>               each folder of the program a module of its own, built and kept by
+                                                                           itself: to a folder, the binaries and modules.json (the order to
+                                                                           load them in); else joined by wasm-merge (env WASM_MERGE)
 wtsc files <source.EXT..> [--graph]                                        every file that goes into it, a line each; --graph: and under
                                                                            each, what it imports
 wtsc cache clean [folder]                                                  the builds that were kept, taken away: .wts-cache/ of the folder
@@ -85,6 +88,8 @@ struct Arguments {
     write: bool,
     every: bool,
     graph: bool,
+    /// `--modules`: each folder a module of its own, built by itself, and the modules joined (units.rs).
+    by_modules: bool,
     debug: Option<String>,
     wasm: Vec<(String, PathBuf)>,
     features: Vec<&'static str>,
@@ -135,6 +140,10 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             }
             "--graph" => {
                 out.graph = true;
+                continue;
+            }
+            "--modules" => {
+                out.by_modules = true;
                 continue;
             }
             "--unsaved" => {
@@ -282,6 +291,9 @@ fn kept(args: &Arguments, sources: &[PathBuf]) -> Option<cache::Build> {
 }
 
 fn translate(args: Arguments) -> Result<(), String> {
+    if args.by_modules {
+        return by_modules(args);
+    }
     let sources = sources(&args)?;
     let cache = kept(&args, &sources);
     let made = match cache.as_ref().and_then(cache::Build::find) {
@@ -311,6 +323,199 @@ fn translate(args: Arguments) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// `wasm-merge`: env WASM_MERGE, beside the wasm-opt of env WASM_OPT, or that of the PATH.
+fn wasm_merge() -> PathBuf {
+    let exe = if cfg!(windows) { "wasm-merge.exe" } else { "wasm-merge" };
+    from_environment("WASM_MERGE")
+        .map(PathBuf::from)
+        .or_else(|| from_environment("WASM_OPT").map(|o| PathBuf::from(o).with_file_name(exe)).filter(|p| p.exists()))
+        .unwrap_or_else(|| PathBuf::from(exe))
+}
+
+/// `wtsc build --modules <a.wts> -o a.wasm`: each folder of the program is a module, translated by itself and kept in the cache by
+/// itself; the modules are joined by wasm-merge (units.rs). A module that is found in the cache is not translated again.
+fn by_modules(args: Arguments) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+    if args.export_all {
+        return Err("--export-all and --modules: not together (yet)".into());
+    }
+    let Some(out) = args.out.clone() else { return Err(format!("--modules writes a binary: -o a.wasm (or a.wat)\n{}", usage())) };
+    let sources = sources(&args)?;
+    let root = files::normal(sources.first().and_then(|f| f.parent()).ok_or_else(usage)?);
+    let graph = compiler::import_graph(&sources, &args.modules)?;
+    let parts = units::units_of(&root, &graph);
+    let module_of: HashMap<PathBuf, String> = parts.iter().flat_map(|u| u.files.iter().map(|f| (f.clone(), u.name.clone()))).collect();
+    let entries: HashSet<PathBuf> = sources.iter().map(|s| files::normal(s)).collect();
+    // where the modules are written: beside the cache, or a folder of their own where there is none
+    let folder = cache::folder(&root).map_or_else(|| std::env::temp_dir().join(format!("wtsc-modules-{}", std::process::id())), |c| c.join("modules"));
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut merge: Vec<std::ffi::OsString> = Vec::new();
+    let runtime = folder.join("runtime.wat");
+    merge.extend([runtime.clone().into_os_string(), units::RUNTIME.into()]);
+    let (mut throws, mut looks) = (false, false);
+    let mut codes = Vec::new();
+    let mut found = 0;
+    for (i, unit) in parts.iter().enumerate() {
+        *units::UNITS.lock().expect("one thread") = Some(units::Units {
+            root: root.clone(),
+            own: unit.files.iter().cloned().collect(),
+            module_of: module_of.clone(),
+            entries: entries.clone(),
+            code_base: (i as u32) << 16,
+        });
+        let mut said = args.said.clone();
+        said.push(format!("unit {} base {}", unit.name, i << 16));
+        said.extend(parts.iter().map(|u| format!("module {} {}", u.name, u.files.iter().map(|f| cache::relative(&root, f)).collect::<Vec<_>>().join(" "))));
+        said.extend(sources.iter().map(|f| format!("entry {}", cache::relative(&root, f))));
+        let place = |path: &Path| cache::relative(&root, &files::normal(path));
+        said.push(format!("places {} codes {}", args.places, args.codes.is_some()));
+        said.extend(args.modules.0.iter().map(|(name, path)| format!("import {name} {}", place(path))));
+        said.push(format!("reporter {}", args.modules.1));
+        said.extend(args.modules.2.iter().map(|path| format!("shared {}", place(path))));
+        said.extend(binaries(&root));
+        let cache = cache::Build::new(&root, &said);
+        let made = match cache.as_ref().and_then(cache::Build::find) {
+            Some(made) => {
+                found += 1;
+                made
+            }
+            None => {
+                let before = binaries(&root);
+                if let Some(cache) = &cache {
+                    cache.watch();
+                }
+                let made = compiler::compile(&unit.files, &args.modules, false, args.places).map_err(|e| format!("{e}\n(in the module {})", unit.name));
+                let made = match made {
+                    Ok(made) => made,
+                    Err(e) => {
+                        *units::UNITS.lock().expect("one thread") = None;
+                        return Err(e);
+                    }
+                };
+                if let Some(cache) = &cache {
+                    cache.keep(&made, binaries(&root) == before);
+                }
+                made
+            }
+        };
+        throws |= made.wat.contains(units::THROWN);
+        looks |= made.wat.contains("\"wts.index\"");
+        let file = folder.join(format!("{i}.wat"));
+        write(&file.to_string_lossy(), &made.wat)?;
+        merge.extend([file.into_os_string(), unit.name.clone().into()]);
+        if parts.len() - 1 == i {
+            for (file, text) in [(&args.names, &made.names), (&args.meta, &made.meta)] {
+                if let Some(file) = file {
+                    write(file, text)?;
+                }
+            }
+        }
+        codes.push(made.codes.trim().trim_start_matches('[').trim_end_matches(']').trim().to_string());
+    }
+    *units::UNITS.lock().expect("one thread") = None;
+    write(&runtime.to_string_lossy(), units::runtime_module(throws, looks))?;
+    if let Some(file) = &args.codes {
+        let rows: Vec<_> = codes.into_iter().filter(|c| !c.is_empty()).collect();
+        write(file, format!("[\n{}\n]\n", rows.join(",\n")))?;
+    }
+    if from_environment("WTSC_CACHE_LOG").is_some() {
+        eprintln!("wtsc: {} modules, {found} found in the cache", parts.len());
+    }
+    let tool = wasm_merge();
+    // each module as a binary, made once for each text: wasm-merge reads a binary in a third of the time
+    let binary = |text: &Path| -> Result<std::ffi::OsString, String> {
+        let wat = read(text, |p| std::fs::read(p))?;
+        let made = folder.join("bin").join(format!("{}.wasm", cache::hex(&cache::sha256(&wat))));
+        if !made.exists() {
+            std::fs::create_dir_all(made.parent().expect("in bin/")).map_err(|e| format!("{}: {e}", folder.display()))?;
+            let aside = made.with_extension(format!("{}.tmp", std::process::id()));
+            run_tool(&tool.with_file_name(if cfg!(windows) { "wasm-as.exe" } else { "wasm-as" }), |c| {
+                c.arg(text).arg("-o").arg(&aside).args(features::binaryen().split_whitespace());
+                if args.places {
+                    c.arg("-g");
+                }
+            })?;
+            let _ = std::fs::rename(&aside, &made);
+        }
+        Ok(made.into_os_string())
+    };
+    let mut joined_from = Vec::new();
+    for pair in merge.chunks(2) {
+        joined_from.push(binary(Path::new(&pair[0]))?);
+        joined_from.push(pair[1].clone());
+    }
+    // -o a folder: the modules as they are, each a binary, and the order to load them in; nothing is joined
+    if out.ends_with('/') || out.ends_with('\\') || Path::new(&out).is_dir() {
+        let to = PathBuf::from(&out);
+        std::fs::create_dir_all(&to).map_err(|e| format!("{out}: {e}"))?;
+        let mut listed = Vec::new();
+        for (i, pair) in joined_from.chunks(2).enumerate() {
+            let file = format!("{i}.wasm");
+            std::fs::copy(&pair[0], to.join(&file)).map_err(|e| format!("{}: {e}", to.join(&file).display()))?;
+            listed.push(serde_json::json!({ "name": pair[1].to_string_lossy(), "file": file }));
+        }
+        return write(&to.join("modules.json").to_string_lossy(), serde_json::json!({ "version": 1, "modules": listed }).to_string() + "\n");
+    }
+    let joined = folder.join(format!("joined-{}.wasm", std::process::id()));
+    let done = run_tool(&tool, |c| {
+        c.args(&joined_from).arg("-o").arg(&joined).args(features::binaryen().split_whitespace());
+        if args.places {
+            c.arg("-g");
+        }
+    });
+    let bytes = done.and_then(|()| read(&joined, |p| std::fs::read(p)));
+    let _ = std::fs::remove_file(&joined);
+    // the names by which the modules reached each other are not exports of the program; nothing else is changed
+    let bytes = without_cross_exports(&bytes?)?;
+    if !out.ends_with(".wat") {
+        return write(&out, bytes);
+    }
+    write(&format!("{out}.wasm"), &bytes)?;
+    let done = run_tool(&tool.with_file_name(if cfg!(windows) { "wasm-dis.exe" } else { "wasm-dis" }), |c| {
+        c.arg(format!("{out}.wasm")).arg("-o").arg(&out).args(features::binaryen().split_whitespace());
+    });
+    let _ = std::fs::remove_file(format!("{out}.wasm"));
+    done
+}
+
+/// The joined module without the exports by which its modules reached each other (`file#name`): those are no exports of the program.
+/// Nothing else of the binary changes, and no index moves.
+pub fn without_cross_exports(wasm: &[u8]) -> Result<Vec<u8>, String> {
+    use wasmparser::{Parser, Payload};
+    let mut out = wasm_encoder::Module::new();
+    for payload in Parser::new(0).parse_all(wasm) {
+        match payload.map_err(|e| format!("the joined module: {e}"))? {
+            Payload::ExportSection(reader) => {
+                let mut exports = wasm_encoder::ExportSection::new();
+                for e in reader {
+                    let e = e.map_err(|e| format!("the joined module: {e}"))?;
+                    if !e.name.contains('#') {
+                        exports.export(e.name, wasm_encoder::ExportKind::from(e.kind), e.index);
+                    }
+                }
+                out.section(&exports);
+            }
+            other => {
+                if let Some((id, range)) = other.as_section() {
+                    out.section(&wasm_encoder::RawSection { id, data: &wasm[range.start as usize..range.end as usize] });
+                }
+            }
+        }
+    }
+    Ok(out.finish())
+}
+
+/// Runs a tool of Binaryen.
+fn run_tool(tool: &Path, args: impl FnOnce(&mut std::process::Command)) -> Result<(), String> {
+    let mut command = std::process::Command::new(tool);
+    args(&mut command);
+    let done = command.output().map_err(|e| format!("{}: {e} (Binaryen's tools: env WASM_MERGE says where wasm-merge is, and the others are beside it)", tool.display()))?;
+    if !done.status.success() {
+        return Err(format!("{}: {}", tool.file_name().unwrap_or_default().to_string_lossy(), String::from_utf8_lossy(&done.stderr)));
+    }
+    Ok(())
 }
 
 fn bind_rust(args: Arguments) -> Result<(), String> {

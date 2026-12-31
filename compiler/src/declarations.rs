@@ -90,7 +90,8 @@ impl<'a> Compiler<'a> {
         }
         let mut seen = HashMap::new();
         for f in &self.functions {
-            if let Some(name) = f.exported
+            // a build by modules: only the files that the build was given export to the page (units.rs)
+            if let Some(name) = f.exported.filter(|_| self.exports_to_page(f.decl.span))
                 && let Some(other) = seen.insert(name, f.decl.span)
             {
                 return self.fail(f.decl.span, format!("the module has an export {name} already: {}", self.src.place(other)));
