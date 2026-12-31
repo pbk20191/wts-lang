@@ -349,6 +349,9 @@ impl<'a> Compiler<'a> {
             let shown = format!("{}()", self.src.text_of(m.span));
             self.when_guard(feature, &shown, e.span)?;
         }
+        if let Some(c) = &class {
+            self.may_name(c.id, name, false, m.span)?;
+        }
         let method = class.as_ref().and_then(|c| self.method(c.id, name)).cloned();
         let (Some(class), Some(method)) = (class, method) else {
             if self.field_of(&o.ty, m.name).is_some_and(|(_, f)| matches!(f.ty, Type::Fn(_) | Type::Bare(_))) {

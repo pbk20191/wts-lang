@@ -5,6 +5,7 @@
 //! oxc parses the source. TypeScript's own checks (null flow, definite assignment ..) are made by `build --check`.
 
 mod absent;
+mod access;
 mod alias;
 mod ambient;
 mod bind;

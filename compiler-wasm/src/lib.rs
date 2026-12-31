@@ -6,7 +6,7 @@
 macro_rules! core {
     ($($m:ident = $p:literal)*) => { $( #[path = $p] mod $m; )* }
 }
-core!(meta = "../../compiler/src/meta.rs" absent = "../../compiler/src/absent.rs" alias = "../../compiler/src/alias.rs" infer = "../../compiler/src/infer.rs" ambient = "../../compiler/src/ambient.rs" calls = "../../compiler/src/calls.rs" callee = "../../compiler/src/callee.rs" segments = "../../compiler/src/segments.rs"
+core!(meta = "../../compiler/src/meta.rs" access = "../../compiler/src/access.rs" absent = "../../compiler/src/absent.rs" alias = "../../compiler/src/alias.rs" infer = "../../compiler/src/infer.rs" ambient = "../../compiler/src/ambient.rs" calls = "../../compiler/src/calls.rs" callee = "../../compiler/src/callee.rs" segments = "../../compiler/src/segments.rs"
     closures = "../../compiler/src/closures.rs" compiler = "../../compiler/src/compiler.rs" constants = "../../compiler/src/constants.rs"
     construct = "../../compiler/src/construct.rs" declarations = "../../compiler/src/declarations.rs"
     decorators = "../../compiler/src/decorators.rs" emit = "../../compiler/src/emit.rs" expressions = "../../compiler/src/expressions.rs"

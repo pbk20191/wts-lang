@@ -220,6 +220,9 @@ impl<'a> Compiler<'a> {
             };
         }
         let object = self.object(m.object, false)?;
+        if let Type::Ref(c) | Type::View(c) = &object.ty {
+            self.may_name(c.id, name, false, m.span)?;
+        }
         self.when_field(&object.ty, name, m.span)?;
         if let Some((class, field)) = self.field_of(&object.ty, m.name) {
             if let Some(value) = assigned {
