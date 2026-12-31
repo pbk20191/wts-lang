@@ -19,8 +19,15 @@ exports.client = (vscode, pick) => {
   /** The questions that wait for an answer, by their number. 0 and 1 are the start and the end. */
   const waiting = new Map();
   let asked = 1;
+  /** Whether the server answered `initialize`. Until then it takes nothing else, and ends at it: what changes in the documents is not
+   *  sent, since each is opened as it is once the server is ready, and the questions of that time are in [early]. */
+  let ready = false, early = [];
 
-  const send = (message) => server?.send({ jsonrpc: '2.0', ...message });
+  const post = (message) => server?.send({ jsonrpc: '2.0', ...message });
+  function send(message) {
+    if (ready) post(message);
+    else if (message.id !== undefined) early.push(message);
+  }
   const doc = (document) => ({ uri: way.toServer(document.uri) });
   const rangeOf = (r) => new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
   const locationOf = (l) => new vscode.Location(way.fromServer(l.uri), rangeOf(l.range));
@@ -41,8 +48,10 @@ exports.client = (vscode, pick) => {
 
   function received(message) {
     if (message.id === 0 && message.result) {
+      ready = true;
       send({ method: 'initialized', params: {} });
       for (const document of vscode.workspace.textDocuments) if (way.accept(document)) opened(document);
+      early.splice(0).forEach(send);
       return;
     }
     if (message.id === 0 && message.error) output.appendLine(`the server did not start: ${message.error.message}`);
@@ -72,17 +81,20 @@ exports.client = (vscode, pick) => {
     const folder = way.folder();
     const fill = (text) => text.replaceAll('${workspaceFolder}', folder);
     const args = (settings.get('arguments') ?? []).map(fill);
-    const mine = way.connect((message) => { try { received(message); } catch (e) { output.appendLine(`wts: ${e}`); } }, (text) => output.append(text), { settings, fill, folder }, () => { if (server === mine) server = undefined; });
+    const mine = way.connect((message) => { if (server !== mine) return; try { received(message); } catch (e) { output.appendLine(`wts: ${e}`); } }, (text) => output.append(text), { settings, fill, folder }, () => { if (server === mine) server = undefined; });
     server = mine;
-    send({ id: 0, method: 'initialize', params: { processId: null, rootUri: null, capabilities: {}, initializationOptions: { arguments: args } } });
+    ready = false;
+    post({ id: 0, method: 'initialize', params: { processId: null, rootUri: null, capabilities: {}, initializationOptions: { arguments: args } } });
   }
 
   function stop() {
     for (const done of waiting.values()) done(null);
     waiting.clear();
+    early = [];
+    ready = false;
     if (!server) return;
-    send({ id: 1, method: 'shutdown' });
-    send({ method: 'exit' });
+    post({ id: 1, method: 'shutdown' });
+    post({ method: 'exit' });
     const old = server;
     server = undefined;
     old.stop();

@@ -70,7 +70,7 @@ function editor({ folder, documents, disk, settings = {}, listed = () => true })
     for (let i = 0; i < 600; i++) { const found = look(); if (found) return found; await new Promise((done) => setTimeout(done, 50)); }
     throw new Error(`${what}: nothing came; shown ${JSON.stringify([...shown])}; said ${log.join('')}`);
   };
-  return { vscode, shown, providers, log, change, until, document };
+  return { vscode, shown, providers, log, fire, change, until, document };
 }
 
 /** A web worker: [file] in a context of its own, with its messages passed as a browser passes them. */
@@ -153,11 +153,15 @@ test('VS Code on a machine: extension.js starts wtsc lsp and shows what is wrong
   const e = editor({ folder: Uri.file(folder), documents: [[uri('a'), lines.a]], disk: new Map(), settings: { wtsc: BIN } });
   const extension = machine(e.vscode);
   assert.equal(extension.activate({ extensionUri: Uri.file(EDITOR), subscriptions: [] }).server, 'wtsc');
+  // a file that is opened, and a question, while the server starts: it takes nothing before `initialized`, and ended at this once
+  e.fire('opened', e.vscode.workspace.textDocuments[0]);
+  const early = e.providers.Hover.provideHover(e.vscode.workspace.textDocuments[0], new Position(2, 36));
   const find = shownIn(e);
   const there = await e.until(() => find(uri('b'))?.length && find(uri('b')), 'what is wrong in b.wts');
   assert.match(there[0].message, /1\.5 is no i32/);
   const hover = await e.providers.Hover.provideHover(e.vscode.workspace.textDocuments[0], new Position(2, 36));
   assert.match(hover.contents.value, /function h\(x: i32\): f64/);
+  assert.match((await early).contents.value, /function h\(x: i32\): f64/, 'what was asked while it started');
   extension.deactivate();
 });
 
