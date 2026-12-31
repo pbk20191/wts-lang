@@ -44,7 +44,8 @@ function native() {
 /** Every string in [value] with the folders of [forms] written as their names. */
 function plain(value, forms) {
   if (typeof value === 'string') {
-    let s = value;
+    // a uri as the path it names: the servers write theirs each in its own way (file:///D:/a, file:///D/a, %XX)
+    let s = value.startsWith('file://') ? decodeURIComponent(value.slice('file://'.length)).replace(/^\/([A-Za-z]:)/, '$1') : value;
     for (const [from, to] of forms) s = s.split(from).join(to);
     return s.replaceAll('%5C', '/').replaceAll('\\', '/');
   }
@@ -54,7 +55,7 @@ function plain(value, forms) {
 }
 
 /** What a message is, to find the other server's: the answer to a question by its number, what is shown by the file. */
-const what = (m) => (m.id !== undefined ? `id ${m.id}` : `${m.method} ${decodeURIComponent(m.params?.uri ?? '').toLowerCase()}`);
+const what = (m) => (m.id !== undefined ? `id ${m.id}` : `${m.method} ${(m.params?.uri ?? '').toLowerCase()}`);
 
 test('lsp of the browser: each message is that of wtsc lsp, in a conversation with refusals, hover, completion, references, the outline', { skip: absent }, async (t) => {
   const folder = resolve(OUT, 'wasm_lsp');
@@ -100,8 +101,8 @@ test('lsp of the browser: each message is that of wtsc lsp, in a conversation wi
   const s = native();
   t.after(() => s.kill());
   const forms = {
-    native: [[uri.native(folder), '<here>'], [pathToFileURL(STD).href, '<std>'], [folder, '<here>'], [folder.replaceAll('\\', '/'), '<here>'], [STD, '<std>'], [STD.replaceAll('\\', '/'), '<std>']],
-    wasm: [[uri.wasm(folder), '<here>'], ['file:///std', '<std>'], [virtual(folder), '<here>'], ['/std/', '<std>/']],
+    native: [[folder, '<here>'], [folder.replaceAll('\\', '/'), '<here>'], [STD, '<std>'], [STD.replaceAll('\\', '/'), '<std>']],
+    wasm: [[virtual(folder), '<here>'], ['/std/', '<std>/']],
   };
   let compared = 0;
   for (const [messages, waits] of steps) {
