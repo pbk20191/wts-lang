@@ -1,0 +1,180 @@
+# The archives that are handed out (release/), built and tried on each machine. A tag v<version> also makes a draft of a release with
+# them, which nobody sees until it is published by hand; a pull request that changes what goes into them, or a run by hand, makes and
+# tries them and leaves them with the run. A push to main starts nothing here. release/RELEASING.md has the steps.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - release/**
+      - LICENSE
+      - THIRD-PARTY-NOTICES.txt
+      - package.json
+      - compiler/Cargo.toml
+      - compiler/Cargo.lock
+      - compiler/build.rs
+      - compiler-wasm/**
+      - editors/vscode/**
+      - test/tools/vscode*
+      - test/fixtures/vscode-web/**
+      - lang/std/**
+      - examples/hello/**
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BINARYEN: version_134.a
+  RUST: 1.100.1
+jobs:
+  archive:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, machine: x86_64-linux, binaryen: x86_64-linux, target: x86_64-unknown-linux-gnu }
+          # with the runtime of Visual C++ in it
+          - { os: windows-latest, machine: x86_64-windows, binaryen: x86_64-windows, target: x86_64-pc-windows-msvc, flags: -C target-feature=+crt-static }
+          - { os: macos-latest, machine: arm64-macos, binaryen: arm64-macos, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      # and the target of the kernels that the tests of link-rust build
+      - run: |
+          rustup toolchain install $RUST --profile minimal --target ${{ matrix.target }} --target wasm32-unknown-unknown
+          echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"
+      - name: notices
+        if: runner.os == 'Linux'
+        run: node release/notices.mjs --check
+      - uses: actions/cache@v4
+        id: binaryen
+        with: { path: .toolchain, key: "binaryen-${{ env.BINARYEN }}-${{ matrix.binaryen }}" }
+      - name: Binaryen
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .toolchain
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-${{ matrix.binaryen }}.tar.gz" | tar xz -C .toolchain
+      - run: |
+          echo "$PWD/.toolchain/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
+          echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
+          echo "WASM_OPT=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-opt${{ runner.os == 'Windows' && '.exe' || '' }}" >> "$GITHUB_ENV"
+      # no cache of crates: what is handed out is built from nothing. For Linux in a system of glibc 2.34, with the same Rust: the C of
+      # mimalloc asks for the glibc whose headers it is built with, and the runner's is newer than most that the archive is for
+      - name: build in AlmaLinux 9
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          docker run --rm -v "$PWD:/w" -v "$(rustc --print sysroot):/rust:ro" -w /w almalinux:9 sh -c \
+            'dnf install -y -q gcc && PATH=/rust/bin:$PATH cargo build --profile dist --locked --target ${{ matrix.target }} --manifest-path compiler/Cargo.toml'
+      - name: build
+        if: runner.os != 'Linux'
+        timeout-minutes: 15
+        run: cargo build --profile dist --locked --target ${{ matrix.target }} --manifest-path compiler/Cargo.toml
+        env: { RUSTFLAGS: "${{ matrix.flags }}" }
+      - name: pack
+        run: node release/pack.mjs compiler/target/${{ matrix.target }}/dist/wtsc${{ runner.os == 'Windows' && '.exe' || '' }} ${{ matrix.machine }}
+        env: { WTS_TAG: "${{ github.ref_type == 'tag' && github.ref_name || '' }}" }
+      - name: try it in an empty folder
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          node release/try.mjs release/out/wtsc-* "$RUNNER_TEMP/unpacked"
+      # the oldest systems that it is for: glibc 2.34 and 2.36
+      - name: on an older Linux
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          cp examples/hello/hello.wts examples/hello/host.d.wts "$RUNNER_TEMP"/unpacked/
+          for image in almalinux:9 debian:12; do
+            docker run --rm -v "$RUNNER_TEMP/unpacked:/w" -w /w "$image" sh -c '/w/wtsc-*/wtsc --version && /w/wtsc-*/wtsc build hello.wts --features=jsStringImports -o "/tmp/a.wat" && test -s /tmp/a.wat'
+          done
+      # the tests, with the compiler as it came out of the archive
+      - name: npm test
+        timeout-minutes: 10
+        run: |
+          export WTSC=$(ls "$RUNNER_TEMP"/unpacked/*/wtsc${{ runner.os == 'Windows' && '.exe' || '' }})
+          "$WTSC" --version
+          npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.machine }}
+          path: release/out/*
+          if-no-files-found: error
+          compression-level: 0
+  # the Wasm module of compiler-wasm: in the extension of VS Code (.vsix), and by itself for a page (.zip)
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - run: |
+          rustup toolchain install $RUST --profile minimal --target wasm32-unknown-unknown
+          echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"
+      - run: cargo build --profile small --locked --target wasm32-unknown-unknown --manifest-path compiler-wasm/Cargo.toml
+      - name: pack
+        run: |
+          WASM=compiler-wasm/target/wasm32-unknown-unknown/small/wtsc_wasm.wasm
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --ignore-scripts @vscode/vsce@4.1.1
+          node release/pack-browser.mjs "$WASM"
+          node release/pack-extension.mjs "$WASM" "$RUNNER_TEMP/tools"
+        env: { WTS_TAG: "${{ github.ref_type == 'tag' && github.ref_name || '' }}" }
+      - run: node release/try-browser.mjs release/out/wtsc-*-browser.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: vscode-extension, path: release/out/*.vsix, if-no-files-found: error, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: browser, path: release/out/*.zip, if-no-files-found: error, compression-level: 0 }
+  # the .vsix installed in VS Code itself, with no wtsc and with that of the archive
+  vscode:
+    needs: [archive, wasm]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, machine: x86_64-linux }
+          - { os: windows-latest, machine: x86_64-windows }
+          - { os: macos-latest, machine: arm64-macos }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ matrix.machine }}", path: got }
+      - uses: actions/download-artifact@v4
+        with: { name: vscode-extension, path: got }
+      - name: VS Code
+        timeout-minutes: 10
+        run: |
+          npm install --prefix tools --no-audit --no-fund --ignore-scripts @vscode/test-electron@4.0.0
+          ${{ runner.os == 'Windows' && '"$SYSTEMROOT/System32/tar.exe"' || 'tar' }} -xf got/wtsc-* -C got
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node test/tools/vscode.mjs got/*.vsix tools got/wtsc-*-${{ matrix.machine }}
+  # a tag alone: the release as a draft, marked as a prerelease. To publish it is for a person, on its page
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [archive, wasm, vscode]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - run: |
+          (cd out && sha256sum * | tee ../SHA256SUMS)
+          mv SHA256SUMS out/
+          gh release create "$GITHUB_REF_NAME" out/* --draft --prerelease --verify-tag --title "wtsc ${GITHUB_REF_NAME#v}" --notes-file release/NOTES.md
+        env: { GH_TOKEN: "${{ github.token }}" }

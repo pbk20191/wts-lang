@@ -1,5 +1,5 @@
 // The extension of VS Code (../editors/vscode) in a VS Code of its own, made of the few parts of the API that it uses: on a machine
-// (extension.js, which starts wtsc lsp) and in the browser (dist/web.js of pack-web.mjs, whose web worker runs the server of
+// (extension.js, which starts wtsc lsp, or the server of compiler-wasm in a worker of Node where there is no wtsc) and in the browser (dist/web.js of pack-web.mjs, whose web worker runs the server of
 // compiler-wasm; the worker runs here in a context of its own, with what a web worker has). What the compiler refuses is shown in the
 // file it is in, hover answers, a change is looked at a moment after, and the browser's server asks for a file it was not given.
 import assert from 'node:assert/strict';
@@ -89,6 +89,18 @@ function workers(made) {
   };
 }
 
+/** extension.js, as VS Code loads it. */
+function machine(vscode) {
+  const file = join(EDITOR, 'extension.js'), require = createRequire(file), module = { exports: {} };
+  new Function('require', 'exports', 'module', '__dirname', readFileSync(file, 'utf8'))((name) => (name === 'vscode' ? vscode : require(name)), module.exports, module, EDITOR);
+  return module.exports;
+}
+/** What was shown for a file of the disk, whose drive one writes C: and another c:. */
+const shownIn = (e) => {
+  const key = (u) => decodeURIComponent(u.toString()).toLowerCase();
+  return (u) => [...e.shown].find(([k]) => key(k) === key(u))?.[1];
+};
+
 const lines = { a: "import { h } from './b';\nimport { k } from './c';\nexport function run(): f64 { return h(1) + k(); }\n", b: 'export function h(x: i32): f64 { return x + 1.5; }\n', c: 'export function k(): f64 { return 2.0; }\n' };
 
 test('VS Code for the Web: the server in a web worker shows what is wrong in the file it is in, hovers, follows a change, asks for a missed file', { skip: skip || (!WASM && 'the Wasm module is not built') }, async () => {
@@ -139,15 +151,42 @@ test('VS Code on a machine: extension.js starts wtsc lsp and shows what is wrong
   for (const [n, t] of Object.entries(lines)) writeFileSync(join(folder, `${n}.wts`), t);
   const uri = (name) => Uri.file(join(folder, `${name}.wts`));
   const e = editor({ folder: Uri.file(folder), documents: [[uri('a'), lines.a]], disk: new Map(), settings: { wtsc: BIN } });
-  const require = createRequire(join(EDITOR, 'extension.js'));
-  const module = { exports: {} };
-  new Function('require', 'exports', 'module', readFileSync(join(EDITOR, 'extension.js'), 'utf8'))((name) => (name === 'vscode' ? e.vscode : require(name)), module.exports, module);
-  module.exports.activate({ subscriptions: [] });
-  const key = (u) => decodeURIComponent(u.toString()).toLowerCase();
-  const find = (u) => [...e.shown].find(([k]) => key(k) === key(u))?.[1];
+  const extension = machine(e.vscode);
+  assert.equal(extension.activate({ extensionUri: Uri.file(EDITOR), subscriptions: [] }).server, 'wtsc');
+  const find = shownIn(e);
   const there = await e.until(() => find(uri('b'))?.length && find(uri('b')), 'what is wrong in b.wts');
   assert.match(there[0].message, /1\.5 is no i32/);
   const hover = await e.providers.Hover.provideHover(e.vscode.workspace.textDocuments[0], new Position(2, 36));
   assert.match(hover.contents.value, /function h\(x: i32\): f64/);
-  module.exports.deactivate();
+  extension.deactivate();
+});
+
+test('VS Code on a machine without wtsc: the Wasm server of the extension answers, for files of the disk', { skip: !WASM && 'the Wasm module is not built' }, async () => {
+  const packed = spawnSync(process.execPath, [join(EDITOR, 'pack-web.mjs'), WASM], { encoding: 'utf8' });
+  assert.equal(packed.status, 0, packed.stderr);
+  const folder = resolve(OUT, 'vscode_alone');
+  mkdirSync(folder, { recursive: true });
+  for (const [n, t] of Object.entries(lines)) writeFileSync(join(folder, `${n}.wts`), t);
+  const uri = (name) => Uri.file(join(folder, `${name}.wts`));
+  // the files as VS Code reads them; c.wts is not among those found at the start
+  const disk = { get: (k) => { try { return readFileSync(Uri.parse(k).fsPath); } catch { return undefined; } }, keys: () => ['a', 'b'].map((n) => uri(n).toString()) };
+  const e = editor({ folder: Uri.file(folder), documents: [[uri('a'), lines.a]], disk, settings: { wtsc: 'wtsc' } });
+  const PATH = process.env.PATH;
+  process.env.PATH = folder;
+  const extension = machine(e.vscode);
+  try {
+    assert.equal(extension.activate({ extensionUri: Uri.file(EDITOR), subscriptions: [] }).server, 'wasm');
+    assert.match(e.log.join(''), /wtsc is not on the PATH: the server that comes with the extension answers/);
+    const find = shownIn(e);
+    const there = await e.until(() => find(uri('b'))?.length && find(uri('b')), 'what is wrong in b.wts');
+    assert.match(there[0].message, /1\.5 is no i32/);
+    assert.deepEqual(find(uri('a')), [], 'a.wts: c.wts was given when it was asked for');
+    const hover = await e.providers.Hover.provideHover(e.vscode.workspace.textDocuments[0], new Position(2, 36));
+    assert.match(hover.contents.value, /function h\(x: i32\): f64/);
+    const to = await e.providers.Definition.provideDefinition(e.vscode.workspace.textDocuments[0], new Position(2, 36));
+    assert.equal(resolve(to.uri.fsPath).toLowerCase(), join(folder, 'b.wts').toLowerCase());
+  } finally {
+    process.env.PATH = PATH;
+    extension.deactivate();
+  }
 });

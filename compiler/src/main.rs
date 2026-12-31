@@ -10,6 +10,9 @@ use wtsc::*;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// What `wtsc --version` says.
+const VERSION: &str = concat!("wtsc ", env!("CARGO_PKG_VERSION"));
+
 const USAGE: &str = "\
 wtsc <source.EXT..> [-o out.wat] [--export-all]                             translate the files and what they import, to one module
 wtsc build <source.EXT..> [-o out.wat] [--export-all] [--reporter]       the same
@@ -59,13 +62,14 @@ wtsc bind-rust <source.EXT..> -o <gc.rs> [--module main] [--sig <file>] [--expor
 wtsc link-rust <kernel.wasm> <gc module.wat|.wasm> -o <out.wasm> [--module main] [--sig <file>] [--wasm-opt=<path>]
                                                                            Rust's module with references in place of numbers
                                                                            (Binaryen: --wasm-opt, env WASM_OPT, or the PATH)
-wtsc lsp [--check=<tsc>] [--import ..]                                      a language server on stdin and stdout: what `build` refuses, hover,
+wtsc lsp [--import ..]                                                      a language server on stdin and stdout: what `build` refuses, hover,
                                                                            definition, references, completion, the outline of a file
 wtsc split-debug <x.wasm> -o <small.wasm> --debug <x.debug.wasm>            the names and the address of the source map in a file of their own
 wtsc join-debug <small.wasm> <x.debug.wasm> -o <x.wasm>                     and back: no place in the code moves
 wtsc hints <source.EXT>                                                     what each name of the file is, and where it is declared: JSON for
                                                                            an editor (lsp asks for it: hover, go to definition)
 `from 'std/list'`: the folder std of the language (--import std/=<folder>, env WTSC_STD, or the one beside the compiler).
+wtsc --version, wtsc --help: which compiler this is, and this text. docs/language.md says more of each.
 A source is TypeScript of the strict subset in a file .EXT (WebAssembly TypeScript); an import is written without it.";
 
 fn usage() -> String {
@@ -647,27 +651,49 @@ fn link_rust(args: Arguments) -> Result<(), String> {
 }
 
 /// `from 'std/list'`, where the arguments do not say it: env WTSC_STD, else the folder beside the compiler (`std`, as it is handed
-/// out; `lang/std` of the checkout it was built in).
+/// out; `lang/std` of the checkout it was built in). Where the compiler is called by a link to it, beside what the link leads to:
+/// Linux says that itself, macOS says the link.
 fn standard(modules: &mut files::ModuleTable) {
     if modules.0.iter().any(|(name, _)| name == "std/") {
         return;
     }
     let beside = || {
         let exe = std::env::current_exe().ok()?;
-        ["std", "../../../lang/std"].iter().map(|way| files::normal(&exe.with_file_name("").join(way))).find(|folder| folder.is_dir())
+        let near = |exe: &Path| ["std", "../../../lang/std"].iter().map(|way| files::normal(&exe.with_file_name("").join(way))).find(|folder| folder.is_dir());
+        near(&exe).or_else(|| near(&std::fs::canonicalize(&exe).ok()?))
     };
     if let Some(folder) = from_environment("WTSC_STD").map(PathBuf::from).or_else(beside) {
         modules.0.push(("std/".into(), folder));
     }
 }
 
+/// The first argument, where it is no file.
+const COMMANDS: &[&str] = &["build", "cache", "opt", "lsp-worker", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"];
+
 fn run() -> Result<(), String> {
     if let Some(text) = std::env::args().nth(1).and_then(|a| simd::written(&a).or_else(|| builtins::written(&a))) {
         print!("{text}");
         return Ok(());
     }
+    // `wtsc --help`, and `wtsc <command> --help` but for opt, whose flags are those of wasm-opt
+    let said: Vec<String> = std::env::args().skip(1).take(2).collect();
+    match said.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["--version" | "-V", ..] => {
+            println!("{VERSION}");
+            return Ok(());
+        }
+        ["--help" | "-h", ..] => {
+            println!("{}", usage());
+            return Ok(());
+        }
+        [command, "--help" | "-h"] if COMMANDS.contains(command) && *command != "opt" => {
+            println!("{}", usage());
+            return Ok(());
+        }
+        _ => {}
+    }
     let mut args = std::env::args().skip(1).peekable();
-    let command = args.next_if(|a| ["build", "cache", "opt", "lsp-worker", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
+    let command = args.next_if(|a| COMMANDS.contains(&a.as_str()));
     if command.as_deref() == Some("lsp") {
         return lsp::serve(args.collect());
     }

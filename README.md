@@ -36,8 +36,20 @@ values, spread, a hidden conversion of a number. The list is in [docs/language.m
 
 ## Start
 
-Needed: Rust 1.100 or later (the compiler), Node 24 or later, and `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) 134, which makes the binary of the
-text (on the PATH, or env `WASM_OPT`). TypeScript is not needed: `wtsc` checks the sources itself.
+**From a release.** The [releases](https://github.com/pbk20191/wts-lang/releases) have an archive for each of Linux (x64), Windows (x64) and macOS (Apple
+silicon): the compiler, the standard library beside it, a first program and the docs. Unpack it, put its folder on the PATH, and get `wasm-opt` of
+[Binaryen](https://github.com/WebAssembly/binaryen) 134, which makes the binary of the text that `wtsc` writes; its README goes on from there
+([release/README.md](release/README.md)). Rust is not needed. Beside them are the extension for VS Code (`.vsix`), which has the language server in it, and the
+compiler as a Wasm module for a page.
+
+```sh
+wtsc --version
+wtsc build main.wts -o main.wat
+wtsc opt main.wat --preset dev -o main.wasm
+```
+
+**From the source.** Needed: Rust 1.100 or later (the compiler), Node 24 or later, and that `wasm-opt`
+(on the PATH, or env `WASM_OPT`). TypeScript is not needed: `wtsc` checks the sources itself.
 
 ```sh
 (cd compiler && cargo build --release)
@@ -48,7 +60,7 @@ npm test
 
 `cargo build --release` is the build of every day: about a minute from nothing, seconds after a change. What is handed out is
 `cargo build --profile dist` (`npm run build:dist`, `compiler/target/dist/wtsc`): LTO and one unit of code, two minutes, a binary a
-fifth smaller.
+fifth smaller. `release/` makes the archives of it and tries them; how a release is made: [release/RELEASING.md](release/RELEASING.md).
 
 `wtsc build` keeps each build in `.wts-cache/` beside the first file given, and reads the same build back from there (env `WTSC_CACHE=off`
 turns it off; `wtsc cache clean` empties it; docs/language.md, section 22). `wtsc opt a.wat --preset dev -o a.wasm` runs `wasm-opt` through the
@@ -78,14 +90,16 @@ as JSON beside the module (docs/language.md, section 22).
 | `docs/module.md` | the module itself: results, tables, tags, memories, data, and which types are the same in every module |
 | `docs/simd.md`, `docs/builtins.md` | SIMD; atomics, `i31`, hints |
 | `examples/hello/` | a first program and a runner for Node |
-| `editors/vscode/` | `.wts` in VS Code: colours, errors as one types, hover, definition, references, completion |
+| `release/` | what is handed out: the archives, how they are tried, the notices of others ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)) |
+| `editors/vscode/` | `.wts` in VS Code, with `wtsc` or without: colours, errors as one types, hover, definition, references, completion |
 | `test/` | the tests; one file: `node --test test/lang.test.mjs`; in a browser: `node test/tools/browser.mjs firefox`; in Bun: `bun test ./test/lang.test.mjs`; all of it on a Mac, with a report: `bash test/tools/mac.sh` |
 
 ## State
 
-Version 0: the language and the options may still change. Known limits:
+Version 0, an alpha: the language and the options may still change. Known limits:
 
-- Two modules that are built one by one share classes as they are, also those under `VObject`. An interface is of one module.
+- Two modules that are built one by one share classes as they are, also those under `VObject`. An interface is of one module there; in a build by modules
+  (`wtsc build --modules`) a class of one module implements an interface of another.
 - Two classes with the same fields and base are one Wasm type: a test that would have to tell them apart is refused, unless they say `@distinct`.
 - A `declare function` that stands in a source and in no `declare module` is imported from the module `"env"`; `bind-rust` and `link-rust` call the module
   `main` unless `--module` names it. (Until 2026-12-31 these were `"kernel"` and `ui`: a kernel built for those names says `--module ui`.)
@@ -93,3 +107,4 @@ Version 0: the language and the options may still change. Known limits:
 - Two tests hold wts against files of the project that it was first written in, and are left out where those are not there.
 
 Licence: MIT + No Capture (MITNC-1.1, [LICENSE](LICENSE)): the source is available; it is not an OSI open source licence. SPDX: `LicenseRef-MITNC-1.1`.
+What others wrote that is in the programs made of it, and under which licences: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
