@@ -31,14 +31,14 @@ pub struct AskedSite {
 /// where a table of such a class is reached from what the module exports: else no object gets there, and naming the function would
 /// keep it, and all that it calls, in the module for nothing.
 pub fn answered(out: &mut [String], sites: &[AskedSite]) {
-    use std::collections::{HashMap, HashSet};
+    use crate::fx::{HashMap, HashSet};
     if sites.is_empty() {
         return;
     }
     let named = |text: &str, at: usize| text[at..].split([' ', ')', '(', '\n']).next().unwrap_or_default().to_string();
     let site = |text: &str, at: usize| text[at..].split(';').next().and_then(|n| n.parse::<usize>().ok());
     // what each names, but for the one function of a site; and the sites in it
-    let mut of: HashMap<String, usize> = HashMap::new();
+    let mut of: HashMap<String, usize> = HashMap::default();
     let (mut names, mut asks, mut work) = (Vec::new(), Vec::new(), Vec::new());
     for (i, text) in out.iter().enumerate() {
         let (mut mine, mut here): (Vec<String>, Vec<usize>) = (Vec::new(), Vec::new());
@@ -62,7 +62,7 @@ pub fn answered(out: &mut [String], sites: &[AskedSite]) {
         names.push(mine);
         asks.push(here);
     }
-    let (mut seen, mut live, mut waits) = (HashSet::new(), HashSet::new(), Vec::new());
+    let (mut seen, mut live, mut waits) = (HashSet::default(), HashSet::default(), Vec::new());
     loop {
         while let Some(i) = work.pop() {
             if seen.insert(i) {

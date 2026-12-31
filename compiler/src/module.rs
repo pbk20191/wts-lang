@@ -12,7 +12,6 @@
 //!
 //! A module that has none of these is written as before: every line here is added for a thing that a source names.
 
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
@@ -20,6 +19,7 @@ use oxc_span::{GetSpan, Span};
 
 use crate::compiler::{Compiler, Frame, Global, Value};
 use crate::constants::Number;
+use crate::fx::{HashMap, HashSet};
 use crate::outside::From;
 use crate::source::Res;
 use crate::syntax::{member, strip};

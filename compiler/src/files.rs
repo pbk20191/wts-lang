@@ -2,7 +2,7 @@
 //! in the text says the file. A file's names are its own: another sees what is exported, by `import { a } from './other'`; or by
 //! `from 'lib'`, a name that the table of modules says the file of.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -13,6 +13,7 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::compiler::Compiler;
+use crate::fx::{HashMap, HashSet};
 use crate::source::{Res, Source};
 use crate::syntax::{Top, single_name, top};
 
@@ -80,12 +81,46 @@ pub static READ: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::ne
 pub static GRAPH: std::sync::Mutex<Vec<(PathBuf, Vec<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
 pub static RECORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The texts that a build read, by their paths: what the readings of the same build in other threads read in place of the disk
+/// (compiler.rs, check_unbuilt), so that each reads the very texts of the first. Of each thread.
+pub type Texts = std::sync::Arc<HashMap<PathBuf, String>>;
+
+thread_local! {
+    static GIVEN: std::cell::RefCell<Option<Texts>> = const { std::cell::RefCell::new(None) };
+    static TAKEN: std::cell::RefCell<Option<HashMap<PathBuf, String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The files of this thread are read from [texts]; None: from the disk again.
+pub fn read_from(texts: Option<Texts>) {
+    GIVEN.set(texts);
+}
+
+/// [then], and the text of every file that it read.
+pub fn taking<T>(then: impl FnOnce() -> T) -> (T, Texts) {
+    TAKEN.set(Some(HashMap::default()));
+    let done = then();
+    (done, std::sync::Arc::new(TAKEN.take().unwrap_or_default()))
+}
+
 fn recording() -> bool {
-    RECORD.load(std::sync::atomic::Ordering::Relaxed)
+    RECORD.load(std::sync::atomic::Ordering::Relaxed) && GIVEN.with_borrow(Option::is_none)
 }
 
 /// The text of a source.
 fn read_source(path: &Path) -> std::io::Result<String> {
+    if let Some(text) = GIVEN.with_borrow(|given| given.as_ref().and_then(|g| g.get(path).cloned())) {
+        return Ok(text);
+    }
+    let text = read_disk(path)?;
+    TAKEN.with_borrow_mut(|taken| {
+        if let Some(taken) = taken {
+            taken.insert(path.to_path_buf(), text.clone());
+        }
+    });
+    Ok(text)
+}
+
+fn read_disk(path: &Path) -> std::io::Result<String> {
     let unsaved = UNSAVED.lock().ok().and_then(|all| all.iter().find(|(file, _)| file == path).map(|(_, text)| text.clone()));
     let text = crate::vfs::read_to_string(unsaved.as_deref().unwrap_or(path))?;
     if recording() {
@@ -100,7 +135,7 @@ fn identity(path: &Path) -> PathBuf {
 }
 
 /// `lib` is a file; `lib/` is a folder, of what is written after it.
-#[derive(Default)]
+#[derive(Default, Clone)]
 /// The second: the module has the reporter of its codes (--reporter), the function "fail" of the Wasm module "wts", without a
 /// source that imports it: where `wts` is a name of the table, no file can.
 /// The third: the files that the build says are shared with other modules (--shared, shared.rs).
@@ -137,7 +172,7 @@ fn source_of<'a>(s: &'a Statement<'a>) -> Option<&'a StringLiteral<'a>> {
 /// Reads and parses the files given and all they import.
 pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleTable) -> Res<(Source<'a>, Vec<File<'a>>)> {
     let (mut files, mut text, mut places) = (Vec::new(), String::new(), Vec::new());
-    let mut known: HashMap<PathBuf, usize> = HashMap::new();
+    let mut known: HashMap<PathBuf, usize> = HashMap::default();
     let mut waiting = VecDeque::new();
     let mut outside = crate::ambient::Outside::default();
     let mut reported = false;
@@ -175,14 +210,14 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
             places.push((path.display().to_string(), text.len()));
             text += read;
             text.push('\n');
-            files.push(File { path, program: allocator.alloc(parsed.program), is_entry: false, tags: Vec::new(), outside: HashMap::new(), imports: Vec::new(), handed: HashMap::new(), names: HashMap::new() });
+            files.push(File { path, program: allocator.alloc(parsed.program), is_entry: false, tags: Vec::new(), outside: HashMap::default(), imports: Vec::new(), handed: HashMap::default(), names: HashMap::default() });
             continue;
         }
         let mut imports = Vec::new();
         // `import { now } from "ffi"`, where a file .d.EXT that this one imports declares the module "ffi": the declarations that
         // stand for it, after the end of the file's text, and the statements that they take the place of
-        let (mut declared, mut taken, mut from_outside) = (String::new(), HashSet::new(), Vec::new());
-        let mut classes_here: HashSet<String> = HashSet::new();
+        let (mut declared, mut taken, mut from_outside) = (String::new(), HashSet::default(), Vec::new());
+        let mut classes_here: HashSet<String> = HashSet::default();
         for s in &parsed.program.body {
             let Some(source) = source_of(s) else { continue };
             let named = source.value.as_str().unwrap_or_default();
@@ -250,7 +285,7 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
         places.push((path.display().to_string(), text.len()));
         text += read;
         text.push('\n');
-        let mut outside_here = HashMap::new();
+        let mut outside_here = HashMap::default();
         if !declared.is_empty() {
             let after = u32::try_from(text.len()).ok().filter(|s| s.checked_add(declared.len() as u32 + 1).is_some()).ok_or("the sources are too long")?;
             let declared: &'a str = allocator.alloc_str(&declared);
@@ -270,7 +305,7 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
             text.push('\n');
         }
         let is_entry = files.len() < given;
-        files.push(File { path, program: allocator.alloc(parsed.program), is_entry, tags, outside: outside_here, imports, handed: HashMap::new(), names: HashMap::new() });
+        files.push(File { path, program: allocator.alloc(parsed.program), is_entry, tags, outside: outside_here, imports, handed: HashMap::default(), names: HashMap::default() });
     }
     if recording() {
         *GRAPH.lock().expect("one thread") = graph(&files);
@@ -290,7 +325,7 @@ impl<'a> Compiler<'a> {
 
     /// Gives every name at the top of a file its name in the module, then joins the imports to them.
     pub fn name_all(&mut self) -> Res<()> {
-        let mut taken = HashSet::new();
+        let mut taken = HashSet::default();
         for file in 0..self.files.len() {
             for s in &self.files[file].program.body {
                 match top(s) {

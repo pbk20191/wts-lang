@@ -9,9 +9,8 @@
 //! class that implements an interface (its places are of one module), and no function value (what it is made as is found from the
 //! program). `--shared <file>` says of a file that its classes cross where no signature does, and has them checked for that.
 
-use std::collections::HashSet;
-
 use crate::compiler::Compiler;
+use crate::fx::HashSet;
 use crate::source::Res;
 use crate::types::{ClassId, Type};
 
@@ -79,7 +78,7 @@ impl<'a> Compiler<'a> {
             }
         }
         // what is said to cross, and all that hangs on it, can
-        let mut checked = HashSet::new();
+        let mut checked = HashSet::default();
         while let Some(class) = said.pop() {
             from.classes.push(class);
             if self.classes[class].view.is_some() || self.foreign.classes.contains_key(&class) || !checked.insert(class) {
@@ -97,7 +96,7 @@ impl<'a> Compiler<'a> {
             }
         }
         // where an object of another module may stand: the classes above, those below, and what they hold
-        let mut done = HashSet::new();
+        let mut done = HashSet::default();
         while let Some(class) = from.classes.pop().filter(|_| !from.any) {
             if !done.insert(class) {
                 continue;

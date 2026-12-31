@@ -4,15 +4,16 @@
 //!
 //! What every engine that has Wasm GC also has is no feature: it is always there (the table in docs/language.md).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use oxc_ast::ast::*;
 use oxc_span::Span;
 
 use crate::compiler::{Compiler, Value};
 use crate::constants::Number;
+use crate::fx::HashMap;
 use crate::source::Res;
 use crate::types::{ClassId, Type};
 
@@ -64,25 +65,33 @@ static BUILD: OnceLock<Build> = OnceLock::new();
 
 /// The features and the bools of `--define` that a reading of the sides the build does not take has in place of the build's
 /// (compiler.rs, check_unbuilt): the build's with one of them the other way. None: the build's own.
-static OTHER: Mutex<Option<(Vec<&'static str>, Vec<String>)>> = Mutex::new(None);
-
-/// The features and the bools of the build that the sources ask about (`$wts.feature.x`, `When<"define.NAME", T>`): `x`, `define.NAME`.
-static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Of each thread: the readings of [check_unbuilt] may run side by side, each in a thread of its own.
+type Other = Option<(Vec<&'static str>, Vec<String>)>;
+thread_local! {
+    static OTHER: std::cell::RefCell<Other> = const { std::cell::RefCell::new(None) };
+    /// The features and the bools of the build that the sources ask about (`$wts.feature.x`, `When<"define.NAME", T>`): `x`,
+    /// `define.NAME`. Of each thread, as [OTHER].
+    static ASKED: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
+}
 
 const FLIPPED: [Define; 2] = [Define::Bool(false), Define::Bool(true)];
 
 fn asked(part: &str) {
-    ASKED.lock().expect("no other thread fails with it").insert(part.to_string());
+    ASKED.with_borrow_mut(|all| {
+        if !all.contains(part) {
+            all.insert(part.to_string());
+        }
+    });
 }
 
 /// Forgets what earlier builds asked about: the next build of the same process (wtsc lsp-worker) asks anew.
 pub fn forget_asked() {
-    ASKED.lock().expect("no other thread fails with it").clear();
+    ASKED.with_borrow_mut(BTreeSet::clear);
 }
 
-/// What the sources have asked about so far, in any reading.
+/// What the sources have asked about so far, in any reading of this thread.
 pub fn all_asked() -> Vec<String> {
-    ASKED.lock().expect("no other thread fails with it").iter().cloned().collect()
+    ASKED.with_borrow(|all| all.iter().cloned().collect())
 }
 
 /// The build with [part] the other way: the features (one that cannot be with it goes), the bools of --define that are turned, and
@@ -99,7 +108,13 @@ pub fn turned(part: &str) -> Option<(Vec<&'static str>, Vec<String>, String)> {
         return Some((features, Vec::new(), format!("--features=-{feature}")));
     }
     for (a, b) in NOT_TOGETHER {
-        let other = if *a == feature { b } else if *b == feature { a } else { continue };
+        let other = if *a == feature {
+            b
+        } else if *b == feature {
+            a
+        } else {
+            continue;
+        };
         features.retain(|f| f != other);
     }
     features.push(feature);
@@ -108,9 +123,15 @@ pub fn turned(part: &str) -> Option<(Vec<&'static str>, Vec<String>, String)> {
 
 /// Reads with [other] in place of the build's features and bools (see [turned]); None: the build's again.
 pub fn read_as(other: Option<(Vec<&'static str>, Vec<String>)>) {
-    let relaxed = other.as_ref().map_or(&build().features, |o| &o.0).contains(&"relaxedSimd");
-    crate::simd::RELAXED.store(relaxed, std::sync::atomic::Ordering::Relaxed);
-    *OTHER.lock().expect("no other thread fails with it") = other;
+    OTHER.set(other);
+}
+
+/// Whether the reading of this thread has [feature]: the build's features, or those of [read_as].
+pub fn has(feature: &str) -> bool {
+    OTHER.with_borrow(|other| match other {
+        Some((features, _)) => features.contains(&feature),
+        None => build().features.contains(&feature),
+    })
 }
 
 fn build() -> &'static Build {
@@ -145,10 +166,7 @@ pub fn on(condition: &str) -> bool {
         let (not, part) = part.strip_prefix('!').map_or((false, part), |p| (true, p));
         let holds = match part.strip_prefix("define.") {
             Some(name) => matches!(define(name), Some(Define::Bool(true))),
-            None => match &*OTHER.lock().expect("no other thread fails with it") {
-                Some((features, _)) => features.contains(&part),
-                None => build().features.contains(&part),
-            },
+            None => has(part),
         };
         holds != not
     })
@@ -177,7 +195,7 @@ fn guard_text(part: &str) -> String {
 
 pub fn define(name: &str) -> Option<&'static Define> {
     let said = build().defines.iter().find(|d| d.0 == name).map(|d| &d.1);
-    let turned = OTHER.lock().expect("no other thread fails with it").as_ref().is_some_and(|(_, bools)| bools.iter().any(|b| b == name));
+    let turned = OTHER.with_borrow(|other| other.as_ref().is_some_and(|(_, bools)| bools.iter().any(|b| b == name)));
     match said {
         Some(Define::Bool(b)) if turned => Some(&FLIPPED[usize::from(!*b)]),
         _ => said,
@@ -231,7 +249,6 @@ pub fn set(mut features: Vec<&'static str>, defines: Vec<(String, Define)>) -> R
         }
     }
     features.sort_unstable();
-    crate::simd::RELAXED.store(features.contains(&"relaxedSimd"), std::sync::atomic::Ordering::Relaxed);
     BUILD.set(Build { features, defines }).map_err(|_| "the features are said once".to_string())
 }
 

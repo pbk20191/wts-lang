@@ -3,7 +3,6 @@
 //! With these the compiler refuses such a source without TypeScript beside it.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -11,6 +10,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 
 use crate::compiler::Compiler;
+use crate::fx::{HashMap, HashSet};
 use crate::source::Res;
 use crate::syntax::strip;
 use crate::types::Type;
@@ -48,6 +48,9 @@ struct Scan<'a> {
     returns: Vec<Option<bool>>,
     found: Sound,
 }
+
+/// What is said of a declaration with the compiler's own name: it is not read on.
+pub const RESERVED: &str = "is the name of the compiler: no declaration has it";
 
 const NOT_NULL: &str = "null given where the type does not say `| null`";
 
@@ -88,7 +91,7 @@ impl<'a> Scan<'a> {
 
 impl<'a> Visit<'a> for Scan<'a> {
     fn enter_scope(&mut self, _: ScopeFlags, _: &Cell<Option<ScopeId>>) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
 
     fn leave_scope(&mut self) {
@@ -97,7 +100,7 @@ impl<'a> Visit<'a> for Scan<'a> {
 
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
         if reserved(id.name.as_str()) {
-            self.found.errors.push((id.span, format!("{} is the name of the compiler: no declaration has it", id.name)));
+            self.found.errors.push((id.span, format!("{} {RESERVED}", id.name)));
         }
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(id.name.as_str(), id.span.start);
@@ -108,7 +111,7 @@ impl<'a> Visit<'a> for Scan<'a> {
         if let PropertyKey::StaticIdentifier(id) = key
             && reserved(id.name.as_str())
         {
-            self.found.errors.push((id.span, format!("{} is the name of the compiler: no declaration has it", id.name)));
+            self.found.errors.push((id.span, format!("{} {RESERVED}", id.name)));
         }
         walk::walk_property_key(self, key);
     }

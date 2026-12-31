@@ -5,13 +5,13 @@
 //! (it takes the type that another argument says, else i32 or f64 as anywhere). A copy of a class that is written nowhere is noted, and
 //! the sources are read once more with it (`with_classes`).
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 
 use crate::compiler::{Compiler, Frame};
+use crate::fx::HashMap;
 use crate::generics::{Env, Instance, Template};
 use crate::source::Res;
 use crate::syntax::{is_literal, strip};
@@ -86,7 +86,7 @@ impl<'a> Compiler<'a> {
         }
         let names: Vec<_> = parameters.iter().map(|p| p.name.name.as_str()).filter(|n| !callees.contains(n)).collect();
         // of a generic method: what the types of its class are is known
-        let mut wanted = Wanted { names, found: HashMap::new() };
+        let mut wanted = Wanted { names, found: HashMap::default() };
         if let Some(Some(class)) = self.methods_of.get(base).copied() {
             let env = self.classes[class].env.clone();
             for (&name, ty) in env.iter().filter(|(n, _)| !parameters.iter().any(|p| p.name.name == **n)) {
