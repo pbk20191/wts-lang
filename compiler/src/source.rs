@@ -19,9 +19,15 @@ pub struct Source<'a> {
     /// Each file and where its text begins: several are one text.
     pub files: Vec<(String, usize)>,
     pub text: &'a str,
+    /// Where each line ends, found the first time a place is asked for.
+    lines: std::cell::OnceCell<Vec<u32>>,
 }
 
 impl<'a> Source<'a> {
+    pub fn new(files: Vec<(String, usize)>, text: &'a str) -> Source<'a> {
+        Source { files, text, lines: std::cell::OnceCell::new() }
+    }
+
     pub fn text_of(&self, span: Span) -> &'a str {
         &self.text[span.start as usize..span.end as usize]
     }
@@ -35,10 +41,11 @@ impl<'a> Source<'a> {
     pub fn place(&self, at: Span) -> String {
         let (file, start) = &self.files[self.file_at(at)];
         let at = at.start as usize;
-        let before = &self.text[*start..at];
-        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-        let line = before.matches('\n').count() + 1;
-        let column = before[line_start..].encode_utf16().count() + 1;
+        let lines = self.lines.get_or_init(|| self.text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32).collect());
+        let (before, above) = (lines.partition_point(|&n| (n as usize) < at), lines.partition_point(|&n| (n as usize) < *start));
+        let line_start = if before > above { lines[before - 1] as usize + 1 } else { *start };
+        let line = before - above + 1;
+        let column = self.text[line_start..at].encode_utf16().count() + 1;
         format!("{file}:{line}:{column}")
     }
 

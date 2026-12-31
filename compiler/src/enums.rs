@@ -247,6 +247,10 @@ pub fn scan<'a>(programs: impl IntoIterator<Item = &'a Program<'a>> + Clone) -> 
     // an import of a name that is no enum (another file's class) is not one
     let declared = std::mem::take(&mut known.declared);
     known.enums.retain(|_, v| declared.contains(v.as_str()));
+    // no enum: no value is of one
+    if known.enums.is_empty() {
+        return Vec::new();
+    }
     for p in programs.clone() {
         Shapes(&mut known).visit_program(p);
     }

@@ -19,6 +19,7 @@ use crate::syntax::{Top, single_name, top};
 /// The end of a source's name: WebAssembly TypeScript. The tests have the same in ../test/helpers.mjs.
 pub const EXTENSION: &str = "wts";
 
+#[derive(Clone)]
 pub struct File<'a> {
     pub path: PathBuf,
     pub program: &'a Program<'a>,
@@ -155,7 +156,7 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
         let (tags, blank) = crate::decorators::taken(read);
         let mut tags: Vec<_> = tags.into_iter().map(|t| t.moved(start)).collect();
         let mut parsed = Parser::new(allocator, allocator.alloc_str(&blank), SourceType::ts()).parse();
-        let alone = Source { files: vec![(path.display().to_string(), 0)], text: read };
+        let alone = Source::new(vec![(path.display().to_string(), 0)], read);
         if parsed.fatal_error || parsed.diagnostics.has_errors() {
             let messages: Vec<_> = parsed
                 .diagnostics
@@ -274,7 +275,7 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
     if recording() {
         *GRAPH.lock().expect("one thread") = graph(&files);
     }
-    Ok((Source { files: places, text: allocator.alloc_str(&text) }, files))
+    Ok((Source::new(places, allocator.alloc_str(&text)), files))
 }
 
 /// Each file, and the files that it imports and hands on from, in their order.
@@ -466,7 +467,7 @@ impl<'a> Compiler<'a> {
     fn name_at(&self, name: &str, at: Span) -> Option<&Name> {
         let file = &self.files[self.src.file_at(at)];
         // declarations without imports (what a kernel exports, for bind-rust) see the names of the files given with them
-        let is_declarations = || file.path.to_string_lossy().ends_with(".d.ts");
+        let is_declarations = || file.path.as_os_str().as_encoded_bytes().ends_with(b".d.ts");
         file.names.get(name).or_else(|| if is_declarations() { self.files.iter().find_map(|f| f.names.get(name)) } else { None })
     }
 }

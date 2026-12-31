@@ -69,6 +69,9 @@ mod vobject;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const USAGE: &str = "\
 wtsc <source.EXT..> [-o out.wat] [--export-all]                             translate the files and what they import, to one module
 wtsc build <source.EXT..> [-o out.wat] [--export-all] [--reporter]       the same

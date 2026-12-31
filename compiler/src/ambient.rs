@@ -110,7 +110,7 @@ impl Outside {
         let hints: Vec<_> = crate::decorators::taken(text).0.into_iter().filter(|t| crate::decorators::HINTS.contains(&t.name)).collect();
         let mut functions = HashMap::new();
         let parsed = Parser::new(&allocator, &blank, SourceType::ts()).parse();
-        let src = Source { files: vec![(path.display().to_string(), 0)], text };
+        let src = Source::new(vec![(path.display().to_string(), 0)], text);
         if parsed.fatal_error || parsed.diagnostics.has_errors() {
             let messages: Vec<_> = parsed.diagnostics.errors().map(|d| format!("{}: {}", src.place(Span::new(d.labels.first().map_or(0, |l| l.offset()) as u32, 0)), d.message)).collect();
             return Err(messages.join("\n"));

@@ -600,10 +600,13 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
 
   | 37,352 lines in 151 files (cloud, 4 cores) | Time |
   |---|---|
-  | without the cache | 0.23 s |
-  | the first build, kept | 0.24 s |
-  | the same again | 0.012 s |
-  | one file changed | 0.25 s: the whole build, as without it |
+  | without the cache | 0.15 s |
+  | the first build, kept | 0.16 s |
+  | the same again | 0.014 s |
+  | one file changed | 0.17 s: the whole build, as without it |
+
+  A build that is not found reads and parses its files once for all its readings (the build's, and those of what it does not translate);
+  the reading for the check of generics is left out where the files have no generic that is not a method.
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.
 
   ```json
