@@ -662,6 +662,15 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   0.18–0.25 s before, now under 1 ms), and the types are kept of the file that is asked about alone (completion 0.16 s → 0.14 s). Where the
   worker stops, that run is a process of its own as before. A client for VS Code:
   `editors/vscode`. `wtsc hints <a.wts>` prints the same facts as JSON.
+- **The language server of the browser**, `compiler-wasm/`: the same server (`compiler/src/lsp_core.rs`) and the same builds
+  (`worker.rs`) in a Wasm module of 2.5 MB (0.6 MB with brotli), for VS Code for the Web, github.dev or an editor on a page. It has no disk: the
+  one who holds it gives it the files (`server.mjs`, `file(path, text)`; std is in the module, at `/std`), and a file that a build looked for and
+  was not given is asked for (`missing()`). Messages of the editor go in as JSON and those to send come out; a run that waits for the moment
+  after the last key is made by `tick()`. A fault of the compiler stops the instance, which the one who holds it makes again.
+  `test/wasm_lsp.test.mjs` holds a conversation with it and with `wtsc lsp` and finds each message the same. A program of 10,000 lines, in
+  Node: the file opened 0.33 s, a change 0.13–0.16 s, a hover after it under 1 ms (37,000 lines: 0.75 s, 0.45–0.5 s).
+  `editors/vscode` runs it as the extension of VS Code for the Web (`web.js`, `node pack-web.mjs`), in a web worker, with the files of the
+  workspace read by VS Code.
 
 ## 23. Debugging
 

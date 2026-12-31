@@ -48,7 +48,8 @@ jobs:
           echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
       - run: npm run build
         id: build
-      - run: cargo check --manifest-path compiler-wasm/Cargo.toml
+      # the language server of the browser, which test/wasm_lsp.test.mjs holds against wtsc lsp
+      - run: cargo +1.100.1 build --profile small --target wasm32-unknown-unknown --manifest-path compiler-wasm/Cargo.toml
       - run: npm run hello
       # the runs of wasm-opt that the tests kept (helpers.mjs opt(), the key of wtsc opt): a module that is made as before is not
       # optimised again. Kept by the commit; a run takes what the last one left, and what it keeps beyond 64M goes

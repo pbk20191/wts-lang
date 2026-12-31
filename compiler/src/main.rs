@@ -1,74 +1,11 @@
-//! The compiler of WebAssembly TypeScript (.wts; ../docs/language.md): a strict subset of TypeScript to WAT (Wasm GC); a small language
-//! server (lsp.rs); and the
-//! linker of Rust kernels with it.
-//!
-//! oxc parses the source. The compiler checks it alone: null flow, members, definite assignment and the rest that TypeScript would say
-//! (sound.rs, nulls.rs, fields.rs, access.rs), also of what the build does not translate (compiler.rs, check_unbuilt).
-
-mod absent;
-mod access;
-mod alias;
-mod ambient;
-mod bind;
-mod builtins;
-mod cache;
-mod callee;
-mod calls;
-mod closures;
-mod compiler;
-mod constants;
-mod construct;
-mod declarations;
-mod decorators;
-mod emit;
-mod enums;
-mod expressions;
-mod failure;
-mod features;
-mod fields;
-mod untaken;
-mod files;
-mod foreign;
-mod generics;
-mod interfaces;
-mod intrinsics;
-mod iteration;
-mod link;
-mod locals;
-mod lsp;
-mod maybe;
-mod groups;
-mod hints;
-mod infer;
-mod meta;
-mod module;
-mod named;
-mod narrow;
-mod top;
-mod jspi;
-mod nulls;
-mod opt;
-mod outside;
-mod segments;
-mod shared;
-mod places;
-mod simd;
-mod slice;
-mod sound;
-mod source;
-mod statements;
-mod strings;
-mod syntax;
-mod temporary;
-mod tuning;
-mod types;
-mod variables;
-mod vectorize;
-mod views;
-mod vobject;
+//! `wtsc`, the compiler of WebAssembly TypeScript (.wts; ../docs/language.md): a strict subset of TypeScript to WAT (Wasm GC); a small
+//! language server (lsp.rs); and the linker of Rust kernels with it. What it is made of is the library (lib.rs); this is its line of
+//! commands.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use wtsc::*;
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -276,55 +213,23 @@ fn sources_of(files: &[String]) -> Result<Vec<PathBuf>, String> {
     if files.is_empty() {
         return Err(usage());
     }
-    files.iter().map(|f| read(Path::new(f), |p| std::fs::metadata(p)).and_then(|_| read(Path::new(f), |p| std::path::absolute(p)))).collect()
+    worker::sources(files)
 }
 
 /// `wtsc lsp-worker [arguments of a build]`, which the language server starts and keeps (lsp.rs): one question a line on stdin, one
-/// answer a line on stdout, as JSON. A question names a file; `unsaved`, the texts of an editor as `--unsaved` gives them; `check`:
-/// built as `wtsc <file>` builds it, and `error` is what that build would print where it fails; `hints`: the files whose hints are
-/// wanted, as `wtsc hints` gives them (`every` as `--every`), of that same build where it is checked. The arguments, and so the
-/// features and the table of modules, are those of the worker for its whole life.
-fn work(args: &Arguments) -> Result<(), String> {
+/// answer a line on stdout, as JSON (worker.rs). The arguments, and so the features and the table of modules, are those of the worker
+/// for its whole life.
+fn work(args: Arguments) -> Result<(), String> {
+    let build = worker::Build { modules: args.modules, export_all: args.export_all, places: args.places };
     use std::io::{BufRead, Write};
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| format!("lsp-worker: {e}"))?;
         let asked: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("lsp-worker: {e}"))?;
-        let answer = answer(args, &asked);
+        let answer = worker::answer(&build, &asked);
         writeln!(out, "{answer}").and_then(|()| out.flush()).map_err(|e| format!("lsp-worker: {e}"))?;
     }
     Ok(())
-}
-
-fn answer(args: &Arguments, asked: &serde_json::Value) -> serde_json::Value {
-    let paths = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect() };
-    *files::UNSAVED.lock().expect("one thread") =
-        asked["unsaved"].as_array().into_iter().flatten().map(|pair| paths(pair)).filter(|pair| pair.len() == 2).map(|pair| (files::normal(&std::path::absolute(&pair[0]).unwrap_or_else(|_| pair[0].clone().into())), pair[1].clone().into())).collect();
-    features::forget_asked();
-    if let Some(folder) = asked["folder"].as_str() {
-        let _ = std::env::set_current_dir(folder);
-    }
-    let (hinted, every) = (paths(&asked["hints"]).iter().map(PathBuf::from).collect::<Vec<_>>(), asked["every"].as_bool().unwrap_or(false));
-    if !asked["check"].as_bool().unwrap_or(false) {
-        return serde_json::json!({ "error": null, "hints": hints::of(&hinted, &args.modules, every) });
-    }
-    let mut found = Vec::new();
-    let built = sources_of(&paths(&asked["file"].as_str().map(|f| serde_json::json!([f])).unwrap_or_default())).and_then(|sources| {
-        let wanted = !hinted.is_empty();
-        let before = |compiler: &mut compiler::Compiler| {
-            if wanted && !every {
-                hints::keep(compiler, &hinted);
-            } else if wanted {
-                compiler.hints = Some(std::collections::HashMap::new());
-            }
-        };
-        compiler::compile_with(&sources, &args.modules, args.export_all, args.places, before, |compiler| {
-            if wanted {
-                found = hints::of_files(compiler, &hinted, every);
-            }
-        })
-    });
-    serde_json::json!({ "error": built.err(), "hints": found })
 }
 
 fn files(args: &Arguments) -> Result<(), String> {
@@ -522,7 +427,7 @@ fn run() -> Result<(), String> {
         Some("split-debug") => split_debug(&args).map_err(|e| format!("split-debug: {e}")),
         Some("join-debug") => join_debug(&args).map_err(|e| format!("join-debug: {e}")),
         Some("link-rust") => link_rust(args).map_err(|e| format!("link-rust: {e}")),
-        Some("lsp-worker") => work(&args),
+        Some("lsp-worker") => work(args),
         Some(_) | None => translate(args),
     }
 }

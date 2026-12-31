@@ -66,7 +66,7 @@ as JSON beside the module (docs/language.md, section 22).
 | Folder | What |
 | --- | --- |
 | `compiler/` | `wtsc`, Rust (oxc parses): check and translate, list files, read the types of another `.wasm` (`bind`), link Rust kernels, `wtsc lsp` |
-| `compiler-wasm/` | the translation alone, itself a Wasm module |
+| `compiler-wasm/` | the language server and the translation for the browser: the library of `compiler/` as a Wasm module (`server.mjs`) |
 | `lang/*.d.ts` | what a source may name besides its own: `i32`, `load_f32`, `trap` .. Also inside the compiler |
 | `lang/std/` | `List`, `IntMap`, `StrMap`, `ObjMap`, `BitSet`, views of a memory: `import { List } from 'std/list'` |
 | `docs/language.md` | the language, by topic; its examples are tests |

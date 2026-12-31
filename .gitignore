@@ -4,3 +4,4 @@ node_modules/
 *.wasm
 mac-report.txt
 .wts-cache/
+editors/vscode/dist/

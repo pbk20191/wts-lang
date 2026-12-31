@@ -412,13 +412,19 @@ impl<'a> Walk<'_, 'a> {
     fn list_names(&mut self, at: Span) -> Vec<Value> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for (name, said) in self.scopes.iter().skip(1).rev().flatten() {
-            if seen.insert(name.to_string()) {
-                out.push(item(name, 6, Some(said)));
+        // the inner scopes first, and in each the names in their order, so that the list is the same in every build of the compiler
+        for scope in self.scopes.iter().skip(1).rev() {
+            let mut names: Vec<_> = scope.iter().collect();
+            names.sort_unstable_by_key(|(name, _)| **name);
+            for (name, said) in names {
+                if seen.insert(name.to_string()) {
+                    out.push(item(name, 6, Some(said)));
+                }
             }
         }
         let file = self.compiler.src.file_at(at);
-        let names: Vec<String> = self.compiler.files[file].names.keys().map(|n| n.to_string()).collect();
+        let mut names: Vec<String> = self.compiler.files[file].names.keys().map(|n| n.to_string()).collect();
+        names.sort_unstable();
         for name in names {
             let Some(unique) = self.compiler.unique(&name, at).filter(|_| seen.insert(name.clone())) else { continue };
             let is_class = self.compiler.class_ids.contains_key(&unique) || matches!(self.compiler.templates.get(&unique), Some(crate::generics::Template::Class(_)));
