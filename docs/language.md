@@ -590,6 +590,10 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   parameter extends, members of two enums compared (an enum is an `i32`, so what enum a value is of is read off the text). It also reads what the build does not translate, and throws away what that reading makes: the body of a generic, in a copy of
   its own where each type parameter is what it extends (`unknown` where it extends nothing; none where it extends `number`), and the side of a
   condition of the build that is not taken, with that feature or bool of `--define` the other way, one at a time. TypeScript itself is not run.
+  These readings run side by side, each in a thread of its own with the files parsed anew from the texts the build read, and they start
+  with the build itself, from what the texts show they will be (`$wts.feature.x`, `When<..>`, a generic); what they find is told in the
+  order of one after another, so what is said is the same with any number of threads (env `WTSC_THREADS`, the cores of the machine; `1`:
+  all in one, one after another).
 - **All that is wrong, at once.** A refusal a line, what is met first first: what is read off the text before anything is translated (null given, a field
   left without a value, members of two enums), then each variable at the top, function, method and constructor, and each statement in one; then what the
   readings of the generics and of the sides not taken find, each place once. A statement that is refused is passed over, and a later one that reads what it

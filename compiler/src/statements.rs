@@ -1,7 +1,5 @@
 //! Statements.
 
-use std::collections::{HashMap, HashSet};
-
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -9,6 +7,7 @@ use oxc_syntax::scope::ScopeFlags;
 
 use crate::compiler::{Compiler, Leave, Value};
 use crate::constants::Number;
+use crate::fx::{HashMap, HashSet};
 use crate::maybe::number;
 use crate::places::Keep;
 use crate::source::Res;
@@ -19,7 +18,7 @@ const NO_EFFECT: &str = "a statement is an assignment or a call";
 
 impl<'a> Compiler<'a> {
     pub fn scoped<T>(&mut self, body: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
-        self.frame().scopes.push(HashMap::new());
+        self.frame().scopes.push(HashMap::default());
         let out = body(self)?;
         let frame = self.frame();
         frame.scopes.pop();
@@ -236,7 +235,7 @@ impl<'a> Compiler<'a> {
 
     /// A block that runs where [test] holds, or does not.
     fn block_where(&mut self, test: &'a Expression<'a>, holds: bool, s: &'a Statement<'a>) -> Res<String> {
-        let mut ended = HashSet::new();
+        let mut ended = HashSet::default();
         let code = self.scoped(|c| {
             let code = c.narrow(test, holds)? + &c.block(s)?;
             ended = std::mem::take(&mut c.frame().ended);

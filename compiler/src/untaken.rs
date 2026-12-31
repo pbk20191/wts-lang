@@ -2,7 +2,6 @@
 //! of the top of a file that nothing else names is not written. Decided from the sources, before anything is translated: a name counts
 //! as taken wherever it stands outside such a side, also in a function that itself is not written.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
@@ -11,6 +10,7 @@ use oxc_span::Span;
 
 use crate::compiler::Compiler;
 use crate::features::known_bool;
+use crate::fx::HashSet;
 
 #[derive(Default)]
 struct Scan<'a> {

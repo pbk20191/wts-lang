@@ -3,7 +3,6 @@
 //! With these the compiler refuses such a source without TypeScript beside it.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -11,6 +10,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 
 use crate::compiler::Compiler;
+use crate::fx::{HashMap, HashSet};
 use crate::source::Res;
 use crate::syntax::strip;
 use crate::types::Type;
@@ -91,7 +91,7 @@ impl<'a> Scan<'a> {
 
 impl<'a> Visit<'a> for Scan<'a> {
     fn enter_scope(&mut self, _: ScopeFlags, _: &Cell<Option<ScopeId>>) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
 
     fn leave_scope(&mut self) {

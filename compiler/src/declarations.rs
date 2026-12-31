@@ -1,12 +1,12 @@
 //! What the file declares: classes with their members, functions, variables; and how the classes hang together.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 
 use crate::compiler::{self, Compiler, Constructor, Field, FunctionDecl, Global, Method, Param};
+use crate::fx::HashMap;
 use crate::generics::Env;
 use crate::named::Named;
 use crate::source::Res;
@@ -88,7 +88,7 @@ impl<'a> Compiler<'a> {
         if self.needs_base.is_some() || crate::groups::COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
-        let mut seen = HashMap::new();
+        let mut seen = HashMap::default();
         for f in &self.functions {
             if let Some(name) = f.exported
                 && let Some(other) = seen.insert(name, f.decl.span)
@@ -545,7 +545,9 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let (name, generic) = (self.src.text_of(m.key.span()), m.value.type_parameters.is_some());
-            let other = self.bases(class).skip(1).find(|&b| self.methods_of.contains_key(format!("{}.{name}", self.classes[b].me.name).as_str()) || (generic && self.own_method(b, name).is_some()));
+            // a generic method above is looked for by its name among the templates: none when there is none
+            let generic_above = |b: ClassId| !self.methods_of.is_empty() && self.methods_of.contains_key(format!("{}.{name}", self.classes[b].me.name).as_str());
+            let other = self.bases(class).skip(1).find(|&b| generic_above(b) || (generic && self.own_method(b, name).is_some()));
             if let Some(b) = other {
                 return self.fail(m.span, format!("{}.{name}: {} has a method of that name, and one with type parameters is not overridden: another name", self.classes[class].me.name, self.classes[b].me.name));
             }

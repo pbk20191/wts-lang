@@ -107,6 +107,19 @@ lang('what the build does not translate is read: a generic with no copy, the oth
   assert.match(alone('unbuilt_side', 'export function f(): i32 { if ($wts.feature.threads) { return nope(); } return 1; }'), /nope.*\(with --features=\+threads: a side that this build does not take\)/);
   assert.match(alone('unbuilt_else', 'export function f(): i32 { if ($wts.feature.threads) { return 1; } else { return nope(); } }', ['--features=+threads']), /\(with --features=-threads: a side that this build does not take\)/);
   assert.match(alone('unbuilt_define', 'export function f(): i32 { if ($wts.define.FAST) { return nope; } return 1; }', ['--define', 'FAST=false']), /\(with --define FAST=true: a side that this build does not take\)/);
+  // the readings of the sides run side by side (WTSC_THREADS: how many at most); what they find is told in the order of one reading
+  // after another, the generic first, then the names asked about in their order: the same with any number of threads
+  const several = 'function g<T>(x: T): i32 { return x.nope; }\nexport function f(x: i32): i32 {\n  if ($wts.feature.threads) { x = x + noA; }\n  if ($wts.feature.relaxedSimd) { x = x + noB; }\n  if ($wts.define.TRACE) { x = x + noC; }\n  return x;\n}';
+  const told = (threads, source) => {
+    const f = resolve(OUT, `unbuilt_order${E}`);
+    writeFileSync(f, source);
+    return spawnSync(BIN, [f, '--define', 'TRACE=false', '-o', resolve(OUT, 'unbuilt_order.wat')], { encoding: 'utf8', env: { ...process.env, WTSC_THREADS: threads } }).stderr;
+  };
+  for (const source of [several, several.replace('x.nope', '0'), several.replace('x.nope', '0').replace(' + noC', '')]) {
+    const one = told('1', source);
+    for (const threads of ['2', '8']) assert.equal(told(threads, source), one, `${threads} threads`);
+  }
+  assert.match(told('4', several), /x\.nope: no field of that name\n.*noC .*\(with --define TRACE=true.*\n.*noB .*\(with --features=\+relaxedSimd.*\n.*noA .*\(with --features=\+threads/);
   taken('unbuilt_yes', [
     'function g<T>(a: T, b: T): bool { return a === b; }\nclass Box<T> { v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }\nexport function f(): i32 { return 1; }',
     'export function f(): i32 { if ($wts.feature.threads) { return 2; } return 1; }',

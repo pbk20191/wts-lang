@@ -3,7 +3,6 @@
 //! table and refused unless `--features=relaxedSimd` is given.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
@@ -13,9 +12,6 @@ use crate::constants::Number;
 use crate::source::Res;
 use crate::syntax::strip;
 use crate::types::Type;
-
-/// The feature relaxedSimd is on (features.rs sets it).
-pub static RELAXED: AtomicBool = AtomicBool::new(false);
 
 const TABLE: &str = include_str!("simd.table");
 pub const SPACES: [&str; 7] = ["v128", "i8x16", "i16x8", "i32x4", "i64x2", "f32x4", "f64x2"];
@@ -216,7 +212,7 @@ impl<'a> Compiler<'a> {
         let Some(entry) = entries().iter().find(|x| x.space == space && x.name == name) else {
             return self.fail(e.span, format!("{space}.{name} is no instruction of SIMD: docs/simd.md lists them"));
         };
-        if entry.relaxed && !RELAXED.load(Ordering::Relaxed) {
+        if entry.relaxed && !crate::features::has("relaxedSimd") {
             return self.fail(e.span, format!("{space}.{name} is relaxed SIMD, whose results differ between machines: --features=relaxedSimd allows it"));
         }
         let mut args = e.arguments.iter().map(|a| self.argument(a)).collect::<Res<Vec<_>>>()?;

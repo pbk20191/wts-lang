@@ -1,13 +1,13 @@
 //! `type Op = (x: i32) => i32;`, `type Row<T> = T[] | null;`: another name for a type. Nothing is made of it: where the name stands
 //! the type is read, in the place and with the names of its declaration.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 
 use crate::compiler::Compiler;
+use crate::fx::HashMap;
 use crate::source::Res;
 use crate::types::Type;
 
@@ -52,7 +52,7 @@ impl<'a> Compiler<'a> {
         if self.aliases.depth == DEEPEST {
             return self.fail(alias.span, format!("the type {name} names itself: a class can, an alias has no end"));
         }
-        let mut env: HashMap<&'a str, Type> = HashMap::new();
+        let mut env: HashMap<&'a str, Type> = HashMap::default();
         for (i, p) in parameters.iter().enumerate() {
             let ty = match (given.get(i), &p.default) {
                 (Some(t), _) => self.type_of(t)?,

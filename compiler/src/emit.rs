@@ -1,12 +1,12 @@
 //! The module: types, imports, globals, functions, in the order the JavaScript tool writes them.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use oxc_ast::ast::Expression;
 use oxc_span::Span;
 
 use crate::compiler::{Compiler, Frame, Local, Param};
+use crate::fx::HashSet;
 use crate::generics::Env;
 use crate::source::Res;
 use crate::types::{ClassId, ClassRef, Type};
@@ -38,7 +38,7 @@ impl<'a> Compiler<'a> {
         self.global_variables(&mut out)?;
         let mut in_table = Vec::new();
         // the reading for the check of generics translates their copies alone (compiler.rs, check_unbuilt)
-        let checking = crate::compiler::CHECK_COPIES.load(std::sync::atomic::Ordering::Relaxed);
+        let checking = crate::compiler::checking_copies();
         for class in self.order.clone() {
             if self.foreign.classes.contains_key(&class) || self.is_unwritten(class) || (checking && !self.check_names.contains(&self.classes[class].me.name)) {
                 continue;
@@ -92,7 +92,7 @@ impl<'a> Compiler<'a> {
             out.push("(global $wts.index (export \"wts.index\") (mut i32) (i32.const 0))".into());
             out.push("(global $wts.count (export \"wts.count\") (mut i32) (i32.const 0))".into());
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         in_table.retain(|name| seen.insert(name.clone()));
         if !in_table.is_empty() {
             out.push(format!("(elem declare func {})", in_table.join(" ")));
@@ -103,6 +103,10 @@ impl<'a> Compiler<'a> {
         if !strings.is_empty() {
             let at = self.strings.at.unwrap_or_default();
             self.needs_feature(&["jsString", "jsStringImports"], "a string of JavaScript (a text, or what is done with one)", at)?;
+        }
+        // nothing after this refuses: of a reading that is thrown away, what is wrong is known (compiler.rs, check_unbuilt)
+        if crate::compiler::thrown_away() {
+            return Ok(String::new());
         }
         out.splice(after_imports..after_imports, strings);
         let mut alone = Vec::new();

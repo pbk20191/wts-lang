@@ -3,13 +3,12 @@
 //! same bit for bit: what would make it another is refused, and where two views may overlap the module looks before it begins.
 //! The word is kept: a loop that cannot be written so is an error, with the reason.
 
-use std::collections::{HashMap, HashSet};
-
 use oxc_ast::ast::*;
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 
 use crate::compiler::Compiler;
+use crate::fx::{HashMap, HashSet};
 use crate::source::Res;
 use crate::syntax::{single_name, strip};
 use crate::types::Type;
@@ -100,7 +99,7 @@ impl<'a> Compiler<'a> {
             Statement::BlockStatement(b) => b.body.iter().collect(),
             one => vec![one],
         };
-        let mut l = Loop { counter, changing: HashSet::from([counter]), vectors: HashMap::new(), sums: Vec::new(), accesses: Vec::new(), bytes: None };
+        let mut l = Loop { counter, changing: [counter].into_iter().collect(), vectors: HashMap::default(), sums: Vec::new(), accesses: Vec::new(), bytes: None };
         // what changes is known before anything is written: a statement may read what a later one sets
         for s in &body {
             match s {

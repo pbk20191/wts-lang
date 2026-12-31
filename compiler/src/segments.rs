@@ -10,13 +10,13 @@
 //! when the module is made, into a memory that another thread may be using (a shared one), or that the page handed over with
 //! something in it.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 
 use crate::compiler::{Compiler, Value};
+use crate::fx::HashMap;
 use crate::source::Res;
 use crate::constants::Number;
 use crate::syntax::strip;

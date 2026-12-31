@@ -42,6 +42,7 @@ wtsc cache clean [folder]                                                  the b
                                                                            (the working one), or env WTSC_CACHE
 A build is kept in .wts-cache/ beside the first file given, by the texts of all its files and its arguments, and the same build again
 is read back from there (env WTSC_CACHE=<folder> or off; WTSC_CACHE_SIZE, 1G; WTSC_CACHE_LOG=1 says whether it was found).
+What the build does not translate (generics, the other side of $wts.feature.x) is read in threads side by side: env WTSC_THREADS, the cores.
 wtsc opt <module.wat|.wasm> [--preset dev|release] [flags of wasm-opt..]   Binaryen's wasm-opt, through the cache: the same module with the
                                                                            same flags and wasm-opt is read back, to the byte. --preset dev:
                                                                            the features and -O1; release: and the line for a whole module

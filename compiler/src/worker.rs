@@ -52,7 +52,7 @@ pub fn answer(build: &Build, asked: &Value) -> Value {
             if wanted && !every {
                 hints::keep(compiler, &hinted);
             } else if wanted {
-                compiler.hints = Some(std::collections::HashMap::new());
+                compiler.hints = Some(Default::default());
             }
         };
         compiler::compile_with(&sources, &build.modules, build.export_all, build.places, before, |compiler| {

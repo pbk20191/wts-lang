@@ -13,6 +13,11 @@ use crate::types::Type;
 
 const NOT_KNOWN: &str = "a constant is made of numbers written out, other constants and operators";
 
+thread_local! {
+    /// In [Compiler::decided], where what is not known is no fault and its message is thrown away: none is written.
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Number {
     I32(i32),
@@ -328,7 +333,10 @@ impl<'a> Compiler<'a> {
         if let Some(known) = Self::build_compares(test) {
             return Some(known);
         }
-        match self.folded(test, None, None) {
+        let quiet = QUIET.replace(true);
+        let folded = self.folded(test, None, None);
+        QUIET.set(quiet);
+        match folded {
             Ok(Number::Bool(b)) => Some(b),
             _ => None,
         }
@@ -403,7 +411,11 @@ impl<'a> Compiler<'a> {
                 None => None,
             },
         };
-        number.map_or_else(|| self.fail(e.span(), NOT_KNOWN), Ok)
+        number.map_or_else(|| self.not_known(e), Ok)
+    }
+
+    fn not_known<T>(&self, e: &'a Expression<'a>) -> Res<T> {
+        if QUIET.get() { Err(String::new()) } else { self.fail(e.span(), NOT_KNOWN) }
     }
 
     fn written_out(&mut self, e: &'a Expression<'a>, want: Option<&Type>) -> Res<Number> {
@@ -421,7 +433,7 @@ impl<'a> Compiler<'a> {
             Type::F32 => written.parse().ok().or_else(|| float().map(|v| v as f32)).map(Number::F32),
             _ => float().map(Number::F64),
         };
-        number.map_or_else(|| self.fail(e.span(), NOT_KNOWN), Ok)
+        number.map_or_else(|| self.not_known(e), Ok)
     }
 }
 

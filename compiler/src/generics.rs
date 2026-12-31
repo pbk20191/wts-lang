@@ -2,7 +2,6 @@
 //! used with, under the name `List<f64>`. All copies are found before anything is written, so that what overrides what is
 //! known at once.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_ast::AstKind;
@@ -12,6 +11,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::ScopeFlags;
 
 use crate::compiler::{Compiler, FunctionDecl};
+use crate::fx::HashMap;
 use crate::source::Res;
 use crate::syntax::{Top, top};
 use crate::types::{ClassId, ClassRef, Elem, Pack, Signature, Type};
@@ -352,7 +352,7 @@ impl<'a> Compiler<'a> {
         // extends, whatever is written: the copy for the function that is given is made at the call (callee.rs)
         let this = self.methods_of.get(base).copied().flatten().map(|c| self.classes[c].me.clone());
         // a generic method sees the types of its class
-        let mut all: HashMap<&'a str, Type> = this.as_ref().map_or_else(HashMap::new, |c| (*self.classes[c.id].env).clone());
+        let mut all: HashMap<&'a str, Type> = this.as_ref().map_or_else(HashMap::default, |c| (*self.classes[c.id].env).clone());
         let mut types = Vec::new();
         for (i, p) in parameters.iter().enumerate() {
             let said = match template {
@@ -508,7 +508,7 @@ impl<'a> Compiler<'a> {
             }
             self.make_copies(uses)?;
         }
-        if crate::compiler::CHECK_COPIES.load(std::sync::atomic::Ordering::Relaxed) {
+        if crate::compiler::checking_copies() {
             self.check_copies()?;
         }
         // what an earlier reading needed (compiler.rs, with_classes)
@@ -530,7 +530,7 @@ impl<'a> Compiler<'a> {
         bases.sort_by_key(|(_, t)| t.span().start);
         'bases: for (base, template) in bases {
             let parameters = template.parameters();
-            let mut env: HashMap<&'a str, Type> = HashMap::new();
+            let mut env: HashMap<&'a str, Type> = HashMap::default();
             let mut types = Vec::new();
             for p in parameters {
                 let ty = match (p.constraint.as_ref(), p.default.as_ref()) {

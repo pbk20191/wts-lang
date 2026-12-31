@@ -22,7 +22,7 @@
 //! - the name of a type: that of the name section, with what is no letter, digit or `_` as `_`; a type without a name is `t<index>`.
 //!   The same for a field: its name, or `f<index>`. In the module that is written the types are `$m:Name`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -32,6 +32,7 @@ use oxc_span::{GetSpan, Span};
 use wasmparser::{AbstractHeapType, CompositeInnerType, ExternalKind, FieldType, FuncType, HeapType, KnownCustom, Name, Parser, Payload, StorageType, StructType, SubType, TypeRef, ValType};
 
 use crate::compiler::{Compiler, Field, Global, Param};
+use crate::fx::HashMap;
 use crate::named::Named;
 use crate::source::Res;
 use crate::syntax::single_name;
@@ -129,8 +130,8 @@ impl Binary {
     pub fn read(module: &str, path: &std::path::Path) -> Result<Self, String> {
         let bytes = crate::vfs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = |e: wasmparser::BinaryReaderError| format!("{}: {e}", path.display());
-        let mut b = Binary { module: module.into(), path: path.display().to_string(), types: Vec::new(), groups: Vec::new(), names: Vec::new(), by_name: HashMap::new(), fields: HashMap::new(), functions: Vec::new(), globals: Vec::new() };
-        let (mut functions, mut globals, mut exports, mut named) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new());
+        let mut b = Binary { module: module.into(), path: path.display().to_string(), types: Vec::new(), groups: Vec::new(), names: Vec::new(), by_name: HashMap::default(), fields: HashMap::default(), functions: Vec::new(), globals: Vec::new() };
+        let (mut functions, mut globals, mut exports, mut named) = (Vec::new(), Vec::new(), Vec::new(), HashMap::default());
         for payload in Parser::new(0).parse_all(&bytes) {
             match payload.map_err(text)? {
                 Payload::TypeSection(section) => {

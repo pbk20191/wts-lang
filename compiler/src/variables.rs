@@ -1,14 +1,13 @@
 //! Variables of a function: how one is kept, read and written; and which must be kept in a cell. A closure takes a variable by
 //! value. One that a closure takes and that is assigned to is kept in a struct of one field, which both sides hold.
 
-use std::collections::{HashMap, HashSet};
-
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use std::cell::Cell;
 
 use crate::compiler::{Compiler, Local};
+use crate::fx::{HashMap, HashSet};
 use crate::types::Type;
 
 /// Variables by the place of their name in the text.
@@ -58,7 +57,7 @@ impl<'a> Scan<'a> {
 
 impl<'a> Visit<'a> for Scan<'a> {
     fn enter_scope(&mut self, flags: ScopeFlags, _: &Cell<Option<ScopeId>>) {
-        self.scopes.push(Scope { depth: self.depth() + usize::from(flags.is_function()), names: HashMap::new() });
+        self.scopes.push(Scope { depth: self.depth() + usize::from(flags.is_function()), names: HashMap::default() });
     }
 
     fn leave_scope(&mut self) {

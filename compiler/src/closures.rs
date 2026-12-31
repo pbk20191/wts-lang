@@ -1,13 +1,13 @@
 //! Names of the function being written, and closures: an arrow function is a struct with the function first; what it takes
 //! from around it are the fields after, by value.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 
 use crate::compiler::{Capture, Compiler, Frame, Local, Param, Value};
+use crate::fx::HashMap;
 use crate::named::Named;
 use crate::source::Res;
 use crate::syntax::single_name;
@@ -48,7 +48,7 @@ pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, 
         // what is a closure: a function that takes from around it, a type that says Closure<..> already; and whatever such a
         // value goes to or comes from, since one variable holds one kind
         let flows = compiler.fn_flows.borrow().clone();
-        let mut closed: std::collections::HashSet<u64> = compiler.fn_roots.clone();
+        let mut closed: crate::fx::HashSet<u64> = compiler.fn_roots.clone();
         closed.extend(compiler.fn_spans.iter().filter(|s| s.2).map(|s| AT | u64::from(s.0.start)));
         loop {
             let before = closed.len();
@@ -62,7 +62,7 @@ pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, 
                 break;
             }
         }
-        let wrapped: std::collections::HashSet<u32> = compiler.fn_spans.iter().filter(|s| s.2).map(|s| s.0.start).collect();
+        let wrapped: crate::fx::HashSet<u32> = compiler.fn_spans.iter().filter(|s| s.2).map(|s| s.0.start).collect();
         let mut spans: Vec<Span> = compiler.fn_spans.iter().filter(|s| !wrapped.contains(&s.0.start)).map(|s| s.0).collect();
         spans.sort_unstable_by_key(|s| (s.start, s.end));
         spans.dedup();
@@ -99,7 +99,7 @@ pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, 
 
 impl<'a> Frame<'a> {
     pub fn new(names: &[&str], class: Option<usize>, ret: Option<Type>) -> Self {
-        Frame { scopes: vec![HashMap::new()], names: names.iter().map(|n| n.to_string()).collect(), class, ret, ..Frame::default() }
+        Frame { scopes: vec![HashMap::default()], names: names.iter().map(|n| n.to_string()).collect(), class, ret, ..Frame::default() }
     }
 
     /// A name for a local that the function does not have yet: `x`, `x.1`, `x.2` ..
