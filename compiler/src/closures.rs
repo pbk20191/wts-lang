@@ -349,7 +349,8 @@ impl<'a> Compiler<'a> {
         if self.fits(ret, ty) {
             return Ok(());
         }
+        let why = Self::why_not(ret, ty);
         let (ty, ret) = (self.types.show(ty), self.types.show(ret));
-        self.fail(at, format!("{ty} returned where {ret} is needed"))
+        self.fail(at, format!("{ty} returned where {ret} is needed{why}"))
     }
 }

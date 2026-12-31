@@ -706,7 +706,7 @@ impl<'a> Compiler<'a> {
         let empty = !matches!(place.element_type, StorageType::Val(ValType::Ref(r)) if !r.is_nullable());
         let outer = crate::types::OuterArray { id: format!("{module}:{name}"), mutable, empty };
         self.foreign.used[binary].insert(n);
-        let made = Type::Array(Rc::new(crate::types::Elem { ty, pack, outer: Some(Rc::new(outer)) }));
+        let made = Type::Array(Rc::new(crate::types::Elem { ty, pack, outer: Some(Rc::new(outer)), readonly: false }));
         self.foreign.fn_made.insert(unique.clone(), made.clone());
         Ok(made)
     }

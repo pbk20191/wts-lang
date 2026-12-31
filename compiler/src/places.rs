@@ -270,6 +270,9 @@ impl<'a> Compiler<'a> {
             if let Some(outer) = elem.outer.as_ref().filter(|o| !o.mutable) {
                 return self.fail(i.span, format!("{} is not written: its places are what it was made with", outer.id));
             }
+            if elem.readonly {
+                return self.fail(i.span, format!("{} is a readonly array: its places are not written through it", self.src.text_of(i.object.span())));
+            }
             let array = self.held(list, reads, &index.code);
             let index = self.held(index, reads, "");
             return Ok(Target { ty: elem.ty.clone(), place: Where::Element { elem, array, index } });

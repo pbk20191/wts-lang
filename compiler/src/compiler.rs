@@ -580,6 +580,7 @@ impl<'a> Compiler<'a> {
             crate::closures::flow(&mut self.fn_flows.borrow_mut(), to, from);
         }
         match (to, from) {
+            (Type::Array(to), Type::Array(from)) if from.readonly && !to.readonly => false,
             (Type::Ref(to), Type::Ref(from)) => self.is_subclass(from.id, to.id),
             (Type::Interface(to), Type::Ref(from)) => self.implements(from.id, to.id),
             (Type::Interface(to), Type::Interface(from)) => self.is_interface_under(from.id, to.id),
@@ -607,6 +608,15 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// What a message that [from] does not go where [to] is needed adds, where the names of the two do not say it.
+    pub fn why_not(to: &Type, from: &Type) -> String {
+        match (to, from) {
+            (Type::Interface(i), Type::Ref(c)) => format!(": {} does not say `implements {}`", c.name, i.name),
+            (Type::Array(to), Type::Array(from)) if from.readonly && !to.readonly => ": the one given is readonly, the one needed is written".into(),
+            _ => String::new(),
+        }
+    }
+
     pub fn check_fits(&mut self, at: Span, to: &Type, from: &Type) -> Res<()> {
         if from.is_opt() && !to.accepts_null() && self.fits(to, from.sure()) {
             return self.null_given(at, to, from);
@@ -614,7 +624,7 @@ impl<'a> Compiler<'a> {
         if self.fits(to, from) {
             return Ok(());
         }
-        let why = if let (Type::Interface(i), Type::Ref(c)) = (to, from) { format!(": {} does not say `implements {}`", c.name, i.name) } else { String::new() };
+        let why = Self::why_not(to, from);
         let (from, to) = (self.types.show(from), self.types.show(to));
         self.fail(at, format!("{from} given where {to} is needed{why}"))
     }

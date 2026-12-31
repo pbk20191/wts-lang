@@ -104,8 +104,13 @@ impl<'a> Compiler<'a> {
             TSType::TSUnknownKeyword(_) => return Ok(Type::Thrown),
             TSType::TSNumberKeyword(_) => return self.fail(n.span(), "`number` is not in the subset: i32 or f64"),
             TSType::TSArrayType(a) => return self.array_type(&a.element_type),
-            // readonly T[]: the same array (that it is not written is TypeScript's to say)
-            TSType::TSTypeOperatorType(o) if o.operator == TSTypeOperatorOperator::Readonly => return self.type_of(&o.type_annotation),
+            // readonly T[]: the same array, not written through this type
+            TSType::TSTypeOperatorType(o) if o.operator == TSTypeOperatorOperator::Readonly => {
+                return Ok(match self.type_of(&o.type_annotation)? {
+                    Type::Array(e) => Type::Array(Rc::new(Elem { readonly: true, ..(*e).clone() })),
+                    other => other,
+                });
+            }
             TSType::TSParenthesizedType(p) => return self.type_of(&p.type_annotation),
             TSType::TSTupleType(t) => return self.tuple_type(t),
             TSType::TSTypeReference(r) => {
@@ -167,7 +172,7 @@ impl<'a> Compiler<'a> {
 
     pub fn array_type(&mut self, elem: &'a TSType<'a>) -> Res<Type> {
         let (ty, pack) = self.element_type(elem)?;
-        Ok(Type::Array(Rc::new(Elem { ty, pack, outer: None })))
+        Ok(Type::Array(Rc::new(Elem { ty, pack, outer: None, readonly: false })))
     }
 
     /// What a place of an array holds, and how it is kept.
@@ -463,7 +468,7 @@ impl<'a> Compiler<'a> {
             Type::Interface(c) => Type::Interface(self.interface_ids.get(&c.name).map(|&id| self.interfaces[id].me.clone())?),
             Type::Opt(t) => Type::Opt(Rc::new(self.here(t)?)),
             Type::Maybe(t) => Type::Maybe(Rc::new(self.here(t)?)),
-            Type::Array(e) if e.outer.is_none() => Type::Array(Rc::new(Elem { ty: self.here(&e.ty)?, pack: e.pack, outer: None })),
+            Type::Array(e) if e.outer.is_none() => Type::Array(Rc::new(Elem { ty: self.here(&e.ty)?, pack: e.pack, outer: None, readonly: e.readonly })),
             Type::Fn(s) => Type::Fn(signature(s)?),
             Type::Bare(s) => Type::Bare(signature(s)?),
             Type::Array(_) | Type::Callee(_) | Type::Tuple(_) => return None,
