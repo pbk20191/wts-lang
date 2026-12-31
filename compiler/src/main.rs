@@ -11,6 +11,7 @@ mod alias;
 mod ambient;
 mod bind;
 mod builtins;
+mod cache;
 mod callee;
 mod calls;
 mod closures;
@@ -94,7 +95,12 @@ wtsc build <source.EXT..> [-o out.wat] [--export-all] [--reporter]       the sam
     --meta <file>: written, what the one who loads the module has to know and the binary does not say, as JSON: the features, the
         imports and exports with the types of the source, which of them are async (JSPI), the defaults, the memories
     --names <file>: written, the names of the classes: a list, typeId<C>() is the place in it
-wtsc files <source.EXT..>                                                  every file that goes into it, a line each
+wtsc files <source.EXT..> [--graph]                                        every file that goes into it, a line each; --graph: and under
+                                                                           each, what it imports
+wtsc cache clean [folder]                                                  the builds that were kept, taken away: .wts-cache/ of the folder
+                                                                           (the working one), or env WTSC_CACHE
+A build is kept in .wts-cache/ beside the first file given, by the texts of all its files and its arguments, and the same build again
+is read back from there (env WTSC_CACHE=<folder> or off; WTSC_CACHE_SIZE, 1G; WTSC_CACHE_LOG=1 says whether it was found).
 wtsc bind-rust <source.EXT..> -o <gc.rs> [--module main] [--sig <file>] [--exports a,b]
                                                                            the classes as Rust sees them; --sig: written, the types of the
                                                                            kernel's exports, from their `declare function`
@@ -131,10 +137,13 @@ struct Arguments {
     meta: Option<String>,
     write: bool,
     every: bool,
+    graph: bool,
     debug: Option<String>,
     wasm: Vec<(String, PathBuf)>,
     features: Vec<&'static str>,
     defines: Vec<(String, features::Define)>,
+    /// What the build is made of besides its files and the table of modules, for the key of the cache (cache.rs).
+    said: Vec<String>,
 }
 
 fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
@@ -175,6 +184,10 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             }
             "--every" => {
                 out.every = true;
+                continue;
+            }
+            "--graph" => {
+                out.graph = true;
                 continue;
             }
             "--unsaved" => {
@@ -252,15 +265,72 @@ fn sources(args: &Arguments) -> Result<Vec<PathBuf>, String> {
 }
 
 fn files(args: &Arguments) -> Result<(), String> {
+    if args.graph {
+        for (file, imports) in compiler::import_graph(&sources(args)?, &args.modules)? {
+            println!("{}", file.display());
+            for one in imports {
+                println!("  {}", one.display());
+            }
+        }
+        return Ok(());
+    }
     for file in compiler::all_files(&sources(args)?, &args.modules)? {
         println!("{}", file.display());
     }
     Ok(())
 }
 
+/// The binaries of `--wasm`, each with the hash of its bytes, for the key of the cache.
+fn binaries(base: &Path) -> Vec<String> {
+    let all = foreign::WASM.get().map(Vec::as_slice).unwrap_or_default();
+    all.iter()
+        .map(|(module, path)| {
+            let path = files::normal(&std::path::absolute(path).unwrap_or_else(|_| path.clone()));
+            format!("wasm {module} {} {}", cache::file_hash(&path).unwrap_or_default(), cache::relative(base, &path))
+        })
+        .collect()
+}
+
+/// The build of [sources] in the cache: by all that it is made of but the texts of its files. None: it is not kept.
+fn kept(args: &Arguments, sources: &[PathBuf]) -> Option<cache::Build> {
+    let base = files::normal(sources.first()?.parent()?);
+    let place = |path: &Path| cache::relative(&base, &files::normal(path));
+    let mut said = args.said.clone();
+    said.extend(sources.iter().map(|f| format!("file {}", place(f))));
+    said.push(format!("export-all {} places {} codes {}", args.export_all, args.places, args.codes.is_some()));
+    said.extend(args.modules.0.iter().map(|(name, path)| format!("import {name} {}", place(path))));
+    said.push(format!("reporter {}", args.modules.1));
+    said.extend(args.modules.2.iter().map(|path| format!("shared {}", place(path))));
+    said.extend(binaries(&base));
+    // where the module names a file (-g, and what each code means), it names it from the working folder
+    if args.places || args.codes.is_some() {
+        let here = files::normal(&std::env::current_dir().ok()?);
+        said.push(match here.strip_prefix(&base) {
+            Ok(_) => format!("here {}", place(&here)),
+            Err(_) => format!("here {} from {}", here.display(), base.display()),
+        });
+    }
+    cache::Build::new(&base, &said)
+}
+
 fn translate(args: Arguments) -> Result<(), String> {
     let sources = sources(&args)?;
-    let made = compiler::compile(&sources, &args.modules, args.export_all, args.places)?;
+    let cache = kept(&args, &sources);
+    let made = match cache.as_ref().and_then(cache::Build::find) {
+        Some(made) => made,
+        None => {
+            let base = sources.first().and_then(|f| f.parent()).map(files::normal).unwrap_or_default();
+            let before = binaries(&base);
+            if let Some(cache) = &cache {
+                cache.watch();
+            }
+            let made = compiler::compile(&sources, &args.modules, args.export_all, args.places)?;
+            if let Some(cache) = &cache {
+                cache.keep(&made, binaries(&base) == before);
+            }
+            made
+        }
+    };
     for (file, text) in [(&args.codes, made.codes), (&args.names, made.names), (&args.meta, made.meta)] {
         if let Some(file) = file {
             write(file, text)?;
@@ -345,9 +415,17 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut args = std::env::args().skip(1).peekable();
-    let command = args.next_if(|a| ["build", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
+    let command = args.next_if(|a| ["build", "cache", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
     if command.as_deref() == Some("lsp") {
         return lsp::serve(args.collect());
+    }
+    if command.as_deref() == Some("cache") {
+        let rest: Vec<String> = args.collect();
+        return match rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["clean"] => cache::clean(None).map(|said| println!("{said}")),
+            ["clean", folder] => cache::clean(Some(folder)).map(|said| println!("{said}")),
+            _ => Err(usage()),
+        };
     }
     if command.as_deref() == Some("binaryen-flags") {
         let args = arguments(args)?;
@@ -356,6 +434,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut args = arguments(args)?;
+    let mut sorted = args.features.clone();
+    sorted.sort_unstable();
+    args.said = vec![format!("features {sorted:?}"), format!("defines {:?}", args.defines), format!("debug-checks {}", views::CHECKS.load(std::sync::atomic::Ordering::Relaxed))];
     features::set(std::mem::take(&mut args.features), std::mem::take(&mut args.defines))?;
     standard(&mut args.modules);
     let _ = foreign::WASM.set(std::mem::take(&mut args.wasm));

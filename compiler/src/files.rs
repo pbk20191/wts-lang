@@ -72,10 +72,25 @@ pub fn normal(path: &Path) -> PathBuf {
 /// Texts that an editor has and has not saved: `--unsaved <file> <where its text lies>`.
 pub static UNSAVED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
 
+/// Every file that a build read, and its text, in the order it was read: what its result is kept by (cache.rs). Only while
+/// [RECORD] is on.
+pub static READ: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+/// What each file that the last reading read imports, the file itself first: the graph of the module (cache.rs).
+pub static GRAPH: std::sync::Mutex<Vec<(PathBuf, Vec<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+pub static RECORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn recording() -> bool {
+    RECORD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The text of a source.
 fn read_source(path: &Path) -> std::io::Result<String> {
     let unsaved = UNSAVED.lock().ok().and_then(|all| all.iter().find(|(file, _)| file == path).map(|(_, text)| text.clone()));
-    std::fs::read_to_string(unsaved.as_deref().unwrap_or(path))
+    let text = std::fs::read_to_string(unsaved.as_deref().unwrap_or(path))?;
+    if recording() {
+        READ.lock().expect("one thread").push((path.to_path_buf(), text.clone()));
+    }
+    Ok(text)
 }
 
 /// One and the same file, however it was written.
@@ -256,7 +271,15 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
         let is_entry = files.len() < given;
         files.push(File { path, program: allocator.alloc(parsed.program), is_entry, tags, outside: outside_here, imports, handed: HashMap::new(), names: HashMap::new() });
     }
+    if recording() {
+        *GRAPH.lock().expect("one thread") = graph(&files);
+    }
     Ok((Source { files: places, text: allocator.alloc_str(&text) }, files))
+}
+
+/// Each file, and the files that it imports and hands on from, in their order.
+pub fn graph(files: &[File]) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    files.iter().map(|f| (f.path.clone(), f.imports.iter().map(|&i| files[i].path.clone()).collect())).collect()
 }
 
 impl<'a> Compiler<'a> {

@@ -589,6 +589,21 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   parameter extends, members of two enums compared (an enum is an `i32`, so what enum a value is of is read off the text). It also reads what the build does not translate, and throws away what that reading makes: the body of a generic, in a copy of
   its own where each type parameter is what it extends (`unknown` where it extends nothing; none where it extends `number`), and the side of a
   condition of the build that is not taken, with that feature or bool of `--define` the other way, one at a time. TypeScript itself is not run.
+- **The cache of builds.** `wtsc build` keeps what it makes in `.wts-cache/`, in the folder of the first file given, and the same build again is read back
+  from there: the same module to the byte, without parsing a file. It is found by the compiler itself, the arguments, the binaries of `--wasm`, and the texts of
+  every file the build read, the standard library's too; for those it keeps the graph of the last build, each file with the hash of its text and what it
+  imports, so that a file that changed is seen by reading the files and hashing them. A file that changed, or one it imports, is a build anew (a file's meaning is
+  its text and what it imports, section 1); a build of texts as they were before is found again. A build that fails is not kept, nor one of an editor's unsaved
+  texts. Env `WTSC_CACHE=<folder>` puts it elsewhere and `WTSC_CACHE=off` turns it off; `WTSC_CACHE_SIZE` (`1G`) is what it may hold, and the builds used
+  longest ago go first; `wtsc cache clean [folder]` takes it away; `WTSC_CACHE_LOG=1` says on stderr whether a build was found, and which file changed if not.
+  `wtsc files --graph` prints the graph.
+
+  | 37,352 lines in 151 files (cloud, 4 cores) | Time |
+  |---|---|
+  | without the cache | 0.23 s |
+  | the first build, kept | 0.24 s |
+  | the same again | 0.012 s |
+  | one file changed | 0.25 s: the whole build, as without it |
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.
 
   ```json
