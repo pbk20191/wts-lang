@@ -91,7 +91,7 @@ pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, 
             if *at > text.len() {
                 continue; // of a declaration that was written into the file's text here, not in the file
             }
-            std::fs::write(path, format!("{}{what}{}", &text[..*at], &text[*at..])).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(path, cat!(&text[..*at], what, &text[*at..])).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     Ok(())
@@ -134,7 +134,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn add_local(&mut self, depth: usize, wat: &str, wasm: &str) {
-        self.frames[depth].locals.push(format!("(local ${wat} {wasm})"));
+        self.frames[depth].locals.push(cat!("(local $", wat, " ", wasm, ")"));
     }
 
     /// [at]: the name in the text.
@@ -194,7 +194,7 @@ impl<'a> Compiler<'a> {
                     let own = self.frames[depth].unique(from);
                     self.add_local(depth, &own, "i32");
                     self.frames[depth].captures.push(Capture { wat: own.clone(), wasm: "i32".into(), from: from.into() });
-                    format!("(local.get ${own})")
+                    cat!("(local.get $", own, ")")
                 }
                 None => count,
             };
@@ -322,11 +322,11 @@ impl<'a> Compiler<'a> {
         let ret = ret.unwrap_or_else(|| v.ty.clone());
         self.frame().ret = Some(ret.clone());
         if ret.is_void() {
-            let code = if v.ty.is_void() { v.code } else { format!("(drop {})", v.code) };
+            let code = if v.ty.is_void() { v.code } else { cat!("(drop ", v.code, ")") };
             return Ok((code, ret));
         }
         self.check_returned(body.span(), &ret, &v.ty)?;
-        Ok((format!("(return {})", v.code), ret))
+        Ok((cat!("(return ", v.code, ")"), ret))
     }
 
     /// The type that holds what the closure takes, when it takes something; and the code that makes the closure.
@@ -338,7 +338,7 @@ impl<'a> Compiler<'a> {
         }
         let fields: Vec<_> = captures.iter().enumerate().map(|(i, c)| format!("(field $c{i} {})", c.wasm)).collect();
         self.closure_types.push(format!("  (type $env.{id} (sub final $clo.{n} (struct (field $f (ref $fn.{n}.t)) {})))", fields.join(" ")));
-        let taken: Vec<_> = captures.iter().map(|c| format!("(local.get ${})", c.from)).collect();
+        let taken: Vec<_> = captures.iter().map(|c| cat!("(local.get $", c.from, ")")).collect();
         format!("(struct.new $env.{id} (ref.func $lambda.{id}) {})", taken.join(" "))
     }
 

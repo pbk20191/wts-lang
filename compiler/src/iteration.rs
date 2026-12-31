@@ -31,10 +31,10 @@ impl<'a> Compiler<'a> {
         let (n, label) = self.new_loop();
         let list = self.object(&f.right, false)?;
         let (held, i) = (self.temp(&list.ty), self.temp(&Type::I32));
-        let all = Value { code: format!("(local.get ${held})"), ty: list.ty.clone() };
-        let index = format!("(local.get ${i})");
+        let all = Value { code: cat!("(local.get $", held, ")"), ty: list.ty.clone() };
+        let index = cat!("(local.get $", i, ")");
         let (length, item) = match &list.ty {
-            Type::Array(elem) => (format!("(array.len {})", all.code), self.element(elem, &all.code, &index)),
+            Type::Array(elem) => (cat!("(array.len ", all.code, ")"), self.element(elem, &all.code, &index)),
             Type::Ref(class) if self.bases(class.id).any(|c| self.classes[c].is_iterated) => self.item(class, &all, &index, f)?,
             other => {
                 let ty = self.types.show(other);
@@ -54,7 +54,7 @@ impl<'a> Compiler<'a> {
     fn item(&mut self, class: &ClassRef, all: &Value, index: &str, f: &'a ForOfStatement<'a>) -> Res<(String, Value)> {
         let length = match (self.accessor(class.id, "get", "length"), self.field(class.id, "length").cloned()) {
             (Some(get), _) => Some(self.method_call(class, &get, all, "")),
-            (None, Some(field)) => Some(Value { code: format!("(struct.get{} ${} $length {})", Pack::how(field.pack), class.name, all.code), ty: field.ty }),
+            (None, Some(field)) => Some(Value { code: cat!("(struct.get", Pack::how(field.pack), " $", class.name, " $length ", all.code, ")"), ty: field.ty }),
             _ => None,
         };
         let at = self.method(class.id, "at").filter(|m| matches!(&m.params[..], [p] if matches!(p.ty, Type::I32)) && !m.ret.is_void()).cloned();

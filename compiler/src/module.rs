@@ -221,7 +221,7 @@ impl<'a> Compiler<'a> {
         let temps: Vec<_> = types.iter().map(|t| self.temp(t)).collect();
         let mut code = v.code;
         for t in temps.iter().rev() {
-            code += &format!(" (local.set ${t})");
+            code += &cat!(" (local.set $", t, ")");
         }
         for ((e, ty), t) in to.elements.iter().zip(types.iter()).zip(&temps) {
             if matches!(e, ArrayAssignmentTargetElement::Elision(_)) {
@@ -229,7 +229,7 @@ impl<'a> Compiler<'a> {
             }
             let Some(place) = e.as_assignment_target_maybe_default().and_then(|t| t.as_assignment_target()).and_then(|t| t.as_simple_assignment_target()) else { return self.fail(e.span(), HOW) };
             code.push(' ');
-            code += &self.store_to(place, e.span(), Value { code: format!("(local.get ${t})"), ty: ty.clone() })?;
+            code += &self.store_to(place, e.span(), Value { code: cat!("(local.get $", t, ")"), ty: ty.clone() })?;
         }
         Ok(code)
     }
@@ -252,10 +252,10 @@ impl<'a> Compiler<'a> {
                     let l = self.declare(i.name.as_str(), ty.clone(), constant, i.span)?;
                     if l.cell {
                         let t = self.temp(ty);
-                        sets.push(format!("(local.set ${t})"));
-                        after.push(self.start_local(&l, Some(&format!("(local.get ${t})"))));
+                        sets.push(cat!("(local.set $", t, ")"));
+                        after.push(self.start_local(&l, Some(&cat!("(local.get $", t, ")"))));
                     } else {
-                        sets.push(format!("(local.set ${})", l.wat));
+                        sets.push(cat!("(local.set $", l.wat, ")"));
                     }
                 }
 other => return self.fail(other.span(), "one name for each value"),
@@ -274,7 +274,7 @@ other => return self.fail(other.span(), "one name for each value"),
         let v = self.expr(init, None)?;
         let Type::Tuple(types) = &v.ty else { return self.fail(init.span(), "the function that is called here gives one value: [a, b] is for one that gives several ([i32, f64])") };
         let sets = self.take_values(p, types, constant)?;
-        Ok(format!("{} {sets}", v.code))
+        Ok(cat!(v.code, " ", sets))
     }
 
     /// `return [a, b]`, `return f(x)` of several values, and `return tailcall(f(x))`. None: a return as before.
@@ -310,17 +310,17 @@ other => return self.fail(other.span(), "one name for each value"),
             };
             let temps: Vec<_> = types.iter().map(|t| self.temp(t)).collect();
             let sets: String = if codes.len() == temps.len() {
-                codes.iter().zip(&temps).map(|(c, t)| format!("(local.set ${t} {c}) ")).collect()
+                codes.iter().zip(&temps).map(|(c, t)| cat!("(local.set $", t, " ", c, ") ")).collect()
             } else {
-                format!("{} {} ", codes[0], temps.iter().rev().map(|t| format!("(local.set ${t})")).collect::<Vec<_>>().join(" "))
+                cat!(codes[0], " ", temps.iter().rev().map(|t| format!("(local.set ${t})")).collect::<Vec<_>>().join(" "), " ")
             };
-            let gets: Vec<_> = temps.iter().map(|t| format!("(local.get ${t})")).collect();
-            return Ok(Some(format!("{sets}{}(return {})", self.finals_outside(0)?, gets.join(" "))));
+            let gets: Vec<_> = temps.iter().map(|t| cat!("(local.get $", t, ")")).collect();
+            return Ok(Some(cat!(sets, self.finals_outside(0)?, "(return ", gets.join(" "), ")")));
         }
         let Expression::ArrayExpression(a) = e else {
             let v = self.expr(e, Some(&ret))?;
             self.check_returned(r.span, &ret, &v.ty)?;
-            return Ok(Some(format!("(return {})", v.code)));
+            return Ok(Some(cat!("(return ", v.code, ")")));
         };
         if a.elements.len() != types.len() {
             return self.fail(a.span, format!("{} values are returned here: the function gives {}", a.elements.len(), types.len()));
@@ -330,7 +330,7 @@ other => return self.fail(other.span(), "one name for each value"),
             let Some(x) = x.as_expression() else { return self.fail(x.span(), "a value stands at each place") };
             codes.push(self.operand(x, ty)?);
         }
-        Ok(Some(format!("(return {})", codes.join(" "))))
+        Ok(Some(cat!("(return ", codes.join(" "), ")")))
     }
 
     fn tail_call(&mut self, c: &'a CallExpression<'a>, ret: &Type) -> Res<String> {
@@ -353,7 +353,7 @@ other => return self.fail(other.span(), "one name for each value"),
         }
         let code = [("(call_ref ", "(return_call_ref "), ("(call_indirect ", "(return_call_indirect "), ("(call ", "(return_call ")]
             .iter()
-            .find_map(|(from, to)| v.code.strip_prefix(from).map(|rest| format!("{to}{rest}")))
+            .find_map(|(from, to)| v.code.strip_prefix(from).map(|rest| cat!(to, rest)))
             .filter(|_| is_one(&v.code));
         match code {
             Some(code) => Ok(code),
@@ -391,8 +391,8 @@ other => return self.fail(other.span(), "one name for each value"),
         if frame.me.is_empty() || !frame.last.contains(&c.span.start) {
             return v;
         }
-        match v.code.strip_prefix(&format!("(call {} ", frame.me)) {
-            Some(rest) if is_one(&v.code) => Value { code: format!("(return_call {} {rest}", frame.me), ty: v.ty },
+        match v.code.strip_prefix(&cat!("(call ", frame.me, " ")) {
+            Some(rest) if is_one(&v.code) => Value { code: cat!("(return_call ", frame.me, " ", rest), ty: v.ty },
             _ => v,
         }
     }
@@ -640,7 +640,7 @@ other => return self.fail(other.span(), "one name for each value"),
                 let g = &self.globals[*self.global_ids.get(&name)?];
                 (self.module.imported.contains_key(&name) && g.constant && g.ty.is_same(ty)).then(|| {
                     *global = true;
-                    format!("(global.get ${name})")
+                    cat!("(global.get $", name, ")")
                 })
             }
             Expression::BinaryExpression(b) => {
@@ -651,7 +651,7 @@ other => return self.fail(other.span(), "one name for each value"),
                     _ => return None,
                 };
                 let (left, right) = (self.const_code(&b.left, ty, global)?, self.const_code(&b.right, ty, global)?);
-                Some(format!("({}.{op} {left} {right})", ty.kind()))
+                Some(cat!("(", ty.kind(), ".", op, " ", left, " ", right, ")"))
             }
             _ => None,
         }
@@ -669,7 +669,7 @@ other => return self.fail(other.span(), "one name for each value"),
         let mut global = false;
         let Some(code) = self.const_code(init, &g.ty, &mut global).filter(|_| global) else { return Ok(None) };
         let ty = self.types.wasm(&g.ty);
-        Ok(Some(if g.constant { format!("(global ${} {ty} {code})", g.name) } else { format!("(global ${} (mut {ty}) {code})", g.name) }))
+        Ok(Some(if g.constant { cat!("(global $", g.name, " ", ty, " ", code, ")") } else { cat!("(global $", g.name, " (mut ", ty, ") ", code, ")") }))
     }
 
     // ---- calls
@@ -694,7 +694,7 @@ other => return self.fail(other.span(), "one name for each value"),
                 let ty = self.types.bare_type(signature);
                 let args = self.arg_list(e.span, signature.params.iter(), &e.arguments)?;
                 let index = self.operand(&m.expression, &Type::I32)?;
-                Ok(Some(Value { code: format!("(call_indirect ${name} (type {ty}) {} {index})", args.join(" ")), ty: signature.ret.clone() }))
+                Ok(Some(Value { code: cat!("(call_indirect $", name, " (type ", ty, ") ", args.join(" "), " ", index, ")"), ty: signature.ret.clone() }))
             }
             Expression::StaticMemberExpression(m) if self.tag_named(&m.object).is_some() => match m.property.name.as_str() {
                 "with" => self.fail(e.span, "Oops.with(..) is what is thrown: throw Oops.with(1, 2.5)"),
@@ -721,7 +721,7 @@ other => return self.fail(other.span(), "one name for each value"),
             return Ok(Some(Value { code: format!("(elem.drop $elem.{at})"), ty: Type::Void }));
         }
         let Some(t) = args.first().and_then(|a| self.table_named(a)) else { return self.fail(e.span, format!("{name}: the first argument names a table")) };
-        let (table, elem, loose) = (format!("${}", self.module.tables[t].name), self.module.tables[t].elem.clone(), self.is_loose(t));
+        let (table, elem, loose) = (cat!("$", self.module.tables[t].name), self.module.tables[t].elem.clone(), self.is_loose(t));
         let i = Type::I32;
         let needed = match name {
             "table_size" => 1,
@@ -735,18 +735,16 @@ other => return self.fail(other.span(), "one name for each value"),
             return self.fail(e.span, format!("{name}: {needed} arguments are needed"));
         }
         Ok(Some(match name {
-            "table_size" => {
-                Value { code: format!("(table.size {table})"), ty: i }
-            }
+            "table_size" => Value { code: cat!("(table.size ", table, ")"), ty: i },
             "table_get" => {
-                let code = format!("(table.get {table} {})", self.operand(args[1], &i)?);
+                let code = cat!("(table.get ", table, " ", self.operand(args[1], &i)?, ")");
                 // a table of another module is of funcref there: what is read is held to be of the type that is declared
                 // a place of a table starts empty, as one of an array: what is read is tested where the type says never null
-                let code = if loose { format!("(ref.cast {} {code})", self.types.wasm(&elem)) } else { Self::checked(code, &elem) };
+                let code = if loose { cat!("(ref.cast ", self.types.wasm(&elem), " ", code, ")") } else { Self::checked(code, &elem) };
                 Value { code, ty: elem }
             }
             "table_set" => {
-                Value { code: format!("(table.set {table} {} {})", self.operand(args[1], &i)?, self.operand(args[2], &elem)?), ty: Type::Void }
+                Value { code: cat!("(table.set ", table, " ", self.operand(args[1], &i)?, " ", self.operand(args[2], &elem)?, ")"), ty: Type::Void }
             }
             "table_grow" => {
                 if args.len() != 2 && args.len() != 3 {
@@ -757,18 +755,18 @@ other => return self.fail(other.span(), "one name for each value"),
                     None if loose => "(ref.null func)".to_string(),
                     None => self.types.null_of(Some(&elem)),
                 };
-                Value { code: format!("(table.grow {table} {value} {})", self.operand(args[1], &i)?), ty: i }
+                Value { code: cat!("(table.grow ", table, " ", value, " ", self.operand(args[1], &i)?, ")"), ty: i }
             }
             "table_fill" => {
-                Value { code: format!("(table.fill {table} {} {} {})", self.operand(args[1], &i)?, self.operand(args[2], &elem)?, self.operand(args[3], &i)?), ty: Type::Void }
+                Value { code: cat!("(table.fill ", table, " ", self.operand(args[1], &i)?, " ", self.operand(args[2], &elem)?, " ", self.operand(args[3], &i)?, ")"), ty: Type::Void }
             }
             "table_copy" => {
                 let Some(from) = self.table_named(args[2]) else { return self.fail(args[2].span(), "table_copy(to, toIndex, from, fromIndex, count): the third argument names a table") };
                 if !self.module.tables[from].elem.is_same(&elem) || self.is_loose(from) != loose {
                     return self.fail(e.span, "table_copy: the two tables hold the same type");
                 }
-                let from = format!("${}", self.module.tables[from].name);
-                Value { code: format!("(table.copy {table} {from} {} {} {})", self.operand(args[1], &i)?, self.operand(args[3], &i)?, self.operand(args[4], &i)?), ty: Type::Void }
+                let from = cat!("$", self.module.tables[from].name);
+                Value { code: cat!("(table.copy ", table, " ", from, " ", self.operand(args[1], &i)?, " ", self.operand(args[3], &i)?, " ", self.operand(args[4], &i)?, ")"), ty: Type::Void }
             }
             _ => {
                 let segment = self.elem_named(args[1])?;
@@ -790,7 +788,7 @@ other => return self.fail(other.span(), "one name for each value"),
             return self.fail(i.span, format!("{} is a const of its module: it is not written", i.name));
         }
         let ty = g.ty.clone();
-        Ok(Value { code: format!("(global.set ${name} {})", self.operand(value, &ty)?), ty: Type::Void })
+        Ok(Value { code: cat!("(global.set $", name, " ", self.operand(value, &ty)?, ")"), ty: Type::Void })
     }
 
     /// A table of functions of another module: `funcref` in Wasm, whatever type is declared.
@@ -832,7 +830,7 @@ other => return self.fail(other.span(), "one name for each value"),
     pub fn caught_value(&mut self, e: &'a Expression<'a>) -> Res<Option<Value>> {
         let Expression::Identifier(id) = strip(e) else { return Ok(None) };
         let Some(at) = self.caught_named(id.name.as_str())? else { return Ok(None) };
-        Ok(Some(Value { code: format!("(local.get ${})", self.exnref_of(at)), ty: Type::Exn }))
+        Ok(Some(Value { code: cat!("(local.get $", self.exnref_of(at), ")"), ty: Type::Exn }))
     }
 
     /// [arm] is written where [name] is what was caught; and the local that has the exnref, if the arm uses it.
@@ -876,7 +874,7 @@ other => return self.fail(other.span(), "one name for each value"),
             && let Some(at) = self.caught_named(id.name.as_str())?
         {
             if !crate::features::on("exceptionsLegacy") {
-                return Ok(Some(format!("(throw_ref (local.get ${}))", self.exnref_of(at))));
+                return Ok(Some(cat!("(throw_ref (local.get $", self.exnref_of(at), "))")));
             }
             return match self.module.caught[at].legacy.clone() {
                 Some(code) => Ok(Some(code)),
@@ -889,7 +887,7 @@ other => return self.fail(other.span(), "one name for each value"),
         self.needs_feature(EXCEPTIONS, "throw", s.span)?;
         let (name, params) = (self.module.tags[tag].name.clone(), self.module.tags[tag].params.clone());
         let args = self.arg_list(c.span, params.iter(), &c.arguments)?;
-        Ok(Some(format!("(throw ${name} {})", args.join(" "))))
+        Ok(Some(cat!("(throw $", name, " ", args.join(" "), ")")))
     }
 
     /// `try { .. } catch (e) { const [a, b] = Oops.caught(e); .. }`: the catch of the tag `Oops` alone. What else is thrown goes on.
@@ -955,9 +953,9 @@ other => return self.fail(other.span(), "one name for each value"),
     fn caught_block(&mut self, params: &[Type], held: Option<String>) -> (String, &'static str, String) {
         let mut wasm: Vec<_> = params.iter().map(|p| self.types.wasm(p)).collect();
         wasm.extend(held.is_some().then(|| "exnref".to_string()));
-        let result = if wasm.is_empty() { String::new() } else { format!(" (result {})", wasm.join(" ")) };
+        let result = if wasm.is_empty() { String::new() } else { cat!(" (result ", wasm.join(" "), ")") };
         match held {
-            Some(held) => (result, "catch_ref", format!("(local.set ${held}) ")),
+            Some(held) => (result, "catch_ref", cat!("(local.set $", held, ") ")),
             None => (result, "catch", String::new()),
         }
     }
@@ -1047,7 +1045,7 @@ other => return self.fail(other.span(), "one name for each value"),
             })?;
             let (result, how, keep) = self.caught_block(&params, held);
             clauses += &if legacy { format!(" (catch ${name} (br $caught.{i}.{n}))") } else { format!(" ({how} ${name} $caught.{i}.{n})") };
-            handled.push((result, format!("{keep}{sets}\n{code}")));
+            handled.push((result, cat!(keep, sets, "\n", code)));
         }
         let mut all = String::new();
         let mut held = None;
@@ -1107,7 +1105,7 @@ other => return self.fail(other.span(), "one name for each value"),
             if !matches!(strip(e), Expression::Identifier(_) | Expression::NullLiteral(_)) {
                 return self.fail(e.span(), "a place of a table starts as a function of the top by its name, or null");
             }
-            items.push(format!(" (item {})", self.operand(e, elem)?));
+            items.push(cat!(" (item ", self.operand(e, elem)?, ")"));
         }
         self.frames.pop();
         Ok(items.concat())
@@ -1154,7 +1152,7 @@ other => return self.fail(other.span(), "one name for each value"),
         for n in 0..self.module.tags.len() {
             let t = &self.module.tags[n];
             let (params, from, own) = (t.params.clone(), t.from.clone(), t.export.clone());
-            let rest = format!(", \"params\": [{}]", params.iter().map(|p| format!("{{ {} }}", self.meta_typed(p))).collect::<Vec<_>>().join(", "));
+            let rest = cat!(", \"params\": [", params.iter().map(|p| format!("{{ {} }}", self.meta_typed(p))).collect::<Vec<_>>().join(", "), "]");
             match (&from, &own) {
                 (Some(from), _) => out.push(In(from).line("tag", &rest)),
                 (None, Some(name)) => out.push(Out(name).line("tag", &rest)),
@@ -1172,7 +1170,7 @@ other => return self.fail(other.span(), "one name for each value"),
             let (from, g) = (self.module.imported[&name].clone(), &self.globals[self.global_ids[&name]]);
             let (ty, constant) = (g.ty.clone(), g.constant);
             let ty = self.types.wasm(&ty);
-            imports.push(format!("(import \"{}\" \"{}\" (global ${name} {}))", from.module, from.name, if constant { ty } else { format!("(mut {ty})") }));
+            imports.push(cat!("(import \"", from.module, "\" \"", from.name, "\" (global $", name, " ", if constant { ty } else { format!("(mut {ty})") }, "))"));
         }
         for (name, export) in &self.module.exported {
             let head = format!("(global ${name} ");
@@ -1184,7 +1182,7 @@ other => return self.fail(other.span(), "one name for each value"),
             let table = &self.module.tables[t];
             let (name, elem, init) = (table.name.clone(), table.elem.clone(), table.init);
             let limits = format!("{}{}", table.initial, table.max.map_or(String::new(), |m| format!(" {m}")));
-            let export = table.export.as_ref().map_or(String::new(), |e| format!(" (export \"{e}\")"));
+            let export = table.export.as_ref().map_or(String::new(), |e| cat!(" (export \"", e, "\")"));
             let wasm = self.types.loose(&elem);
             match self.module.tables[t].from.clone() {
                 Some(from) => {
@@ -1207,10 +1205,10 @@ other => return self.fail(other.span(), "one name for each value"),
         }
         for t in 0..self.module.tags.len() {
             let params: Vec<_> = self.module.tags[t].params.clone().iter().map(|p| self.types.wasm(p)).collect();
-            let params = if params.is_empty() { String::new() } else { format!(" (param {})", params.join(" ")) };
+            let params = if params.is_empty() { String::new() } else { cat!(" (param ", params.join(" "), ")") };
             let tag = &self.module.tags[t];
             match (&tag.from, &tag.export) {
-                (Some(from), _) => imports.push(format!("(import \"{}\" \"{}\" (tag ${}{params}))", from.module, from.name, tag.name)),
+                (Some(from), _) => imports.push(cat!("(import \"", from.module, "\" \"", from.name, "\" (tag $", tag.name, params, "))")),
                 (None, Some(e)) => out.push(format!("(tag ${} (export \"{e}\"){params})", tag.name)),
                 (None, None) => out.push(format!("(tag ${}{params})", tag.name)),
             }
@@ -1229,7 +1227,7 @@ other => return self.fail(other.span(), "one name for each value"),
             if f.from.is_some() || f.generic || !f.params.is_empty() {
                 return self.fail(a.span, "a function that runs at the start is one of this module, takes nothing and gives nothing: function boot(): Start { .. }");
             }
-            starts.push(format!("(call ${})", f.name));
+            starts.push(cat!("(call $", f.name, ")"));
         }
         self.segments.start.extend(starts);
         Ok(())
@@ -1249,7 +1247,7 @@ other => return self.fail(other.span(), "one name for each value"),
             if self.memories[memory].shared {
                 return self.fail(
                     call.span,
-                    format!("{name} is a shared memory: active data would be written again by every module made on it, over what another thread has changed. Write const S: DataSegment<..> = [..] and memory_init(S, ..) once, behind a flag of the memory"),
+                    cat!(name, " is a shared memory: active data would be written again by every module made on it, over what another thread has changed. Write const S: DataSegment<..> = [..] and memory_init(S, ..) once, behind a flag of the memory"),
                 );
             }
             let Expression::ArrayExpression(a) = strip(args[2]) else { return self.fail(args[2].span(), HOW_ACTIVE) };

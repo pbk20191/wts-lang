@@ -40,7 +40,7 @@ fn entries() -> &'static [Entry] {
                     let of = |p: &'static str| if p == "T" { *ty } else if p == "M" { "i32" } else { p };
                     let unsigned = if bits.is_empty() { "" } else { "_u" };
                     out.push(Entry {
-                        name: if end.is_empty() { name.to_string() } else { format!("{name}_{end}") },
+                        name: if end.is_empty() { name.to_string() } else { cat!(name, "_", end) },
                         params: params.split_whitespace().map(of).collect(),
                         address: params.starts_with('M'),
                         result: of(result),
@@ -67,14 +67,14 @@ pub fn declarations() -> String {
             _ if e.name.starts_with("wait") => &["expected", "timeoutNs"],
             _ => &["expected", "replacement"],
         };
-        let mut params: Vec<_> = e.params.iter().skip(usize::from(e.address)).zip(names).map(|(t, n)| format!("{n}: {t}")).collect();
+        let mut params: Vec<_> = e.params.iter().skip(usize::from(e.address)).zip(names).map(|(t, n)| cat!(n, ": ", t)).collect();
         if e.address {
             params.insert(0, "address: i32".into());
             params.push("offset?: i32 | Memory".into());
             params.push("memory?: Memory".into());
         }
         let result = if e.result.is_empty() { "void" } else { e.result };
-        out.push_str(&format!("  /** {} */\n  function {}({}): {result};\n", e.instruction, e.name, params.join(", ")));
+        out.push_str(&cat!("  /** ", e.instruction, " */\n  function ", e.name, "(", params.join(", "), "): ", result, ";\n"));
     }
     out.push_str("}\n");
     out
@@ -105,7 +105,7 @@ impl<'a> Compiler<'a> {
         let (index, mut out) = match (memory, self.memories.len()) {
             (_, 0) => return self.fail(at, crate::outside::NO_MEMORY),
             (m, 1) => (m.unwrap_or(0), String::new()),
-            (Some(m), _) => (m, format!(" ${}", self.memories[m].name())),
+            (Some(m), _) => (m, cat!(" $", self.memories[m].name())),
             (None, _) => return self.fail(at, "there are several memories: the last argument says which"),
         };
         match more.as_slice() {
@@ -124,7 +124,7 @@ impl<'a> Compiler<'a> {
         for (arg, ty) in args.iter().zip(types) {
             let v = self.expr(arg, Some(ty))?;
             self.check_fits(arg.span(), ty, &v.ty)?;
-            out = format!("{out} {}", v.code);
+            out = cat!(out, " ", v.code);
         }
         Ok(out)
     }
@@ -139,7 +139,7 @@ impl<'a> Compiler<'a> {
             let x = self.argument(x)?;
             let v = self.expr(x, Some(&Type::I31))?;
             self.check_fits(x.span(), &Type::I31, &v.ty)?;
-            return Ok(Some(Value { code: format!("(i31.{name} {})", v.code), ty: Type::I32 }));
+            return Ok(Some(Value { code: cat!("(i31.", name, " ", v.code, ")"), ty: Type::I32 }));
         }
         if space != "atomic" {
             return Ok(None);
@@ -165,7 +165,7 @@ impl<'a> Compiler<'a> {
         }
         let operands = self.operands(&args, &types)?;
         let ty = if entry.result.is_empty() { Type::Void } else { Type::number_named(entry.result).expect("atomic.table: a result") };
-        Ok(Some(Value { code: format!("({head}{operands})"), ty }))
+        Ok(Some(Value { code: cat!("(", head, operands, ")"), ty }))
     }
 
     /// `i31(x)`, `extend8_s(x)`, `memory_size()`, `memory_grow(pages)`, `likely(c)`: by a name alone.
@@ -184,11 +184,11 @@ impl<'a> Compiler<'a> {
             let (index, memory) = self.memory_after(e.span, more, false)?;
             let address = self.memories[index].address();
             let pages = self.operands(&args, std::slice::from_ref(&address))?;
-            return Ok(Some(Value { code: format!("(memory.{}{memory}{pages})", &name[7..]), ty: address }));
+            return Ok(Some(Value { code: cat!("(memory.", &name[7..], memory, pages, ")"), ty: address }));
         }
         let [x] = args.as_slice() else { return self.fail(e.span, "1 arguments are needed") };
         Ok(Some(match name {
-            "i31" => Value { code: format!("(ref.i31{})", self.operands(&args, &[Type::I32])?), ty: Type::I31 },
+            "i31" => Value { code: cat!("(ref.i31", self.operands(&args, &[Type::I32])?, ")"), ty: Type::I31 },
             // advisory: the value is the condition itself; where it is the test of an if or a loop, hint() says so before the branch
             "likely" | "unlikely" => Value { code: self.condition(x)?, ty: Type::Bool },
             _ => {
@@ -196,7 +196,7 @@ impl<'a> Compiler<'a> {
                 if !v.ty.is_whole() || (name == "extend32_s" && !matches!(v.ty, Type::I64)) {
                     return self.fail(e.span, if name == "extend32_s" { "extend32_s(x) takes an i64".to_string() } else { format!("{name}(x) takes an i32 or an i64") });
                 }
-                Value { code: format!("({}.{name} {})", v.ty.kind(), v.code), ty: v.ty }
+                Value { code: cat!("(", v.ty.kind(), ".", name, " ", v.code, ")"), ty: v.ty }
             }
         }))
     }

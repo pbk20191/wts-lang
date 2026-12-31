@@ -64,8 +64,8 @@ impl Number {
         let code = match self {
             Number::I32(v) => format!("(i32.const {v})"),
             Number::I64(v) => format!("(i64.const {v})"),
-            Number::F32(v) => format!("(f32.const {})", text(v)),
-            Number::F64(v) => format!("(f64.const {})", text(v)),
+            Number::F32(v) => cat!("(f32.const ", text(v), ")"),
+            Number::F64(v) => cat!("(f64.const ", text(v), ")"),
             Number::Bool(v) => format!("(i32.const {})", i32::from(v)),
         };
         Value { code, ty: self.ty() }
@@ -236,7 +236,7 @@ impl<'a> Compiler<'a> {
             if ty.as_ref().is_some_and(Type::is_reference) || matches!(&p.value, Some(Expression::StringLiteral(_))) {
                 continue;
             }
-            let name: Rc<str> = format!("{}::{}", self.unique(id.name.as_str(), id.span).expect("named before"), self.src.text_of(p.key.span())).into();
+            let name: Rc<str> = cat!(self.unique(id.name.as_str(), id.span).expect("named before"), "::", self.src.text_of(p.key.span())).into();
             self.constants.insert(name.clone(), Constant { init: p.value.as_ref(), ty, within: None, at: p.span, state: State::Waiting });
             found.push(name);
         }
@@ -251,7 +251,7 @@ impl<'a> Compiler<'a> {
         let mut before = None;
         for m in &decl.body.members {
             let TSEnumMemberName::Identifier(id) = &m.id else { return self.fail(m.span, "a member of an enum has a plain name") };
-            let name: Rc<str> = format!("{whose}.{}", id.name).into();
+            let name: Rc<str> = cat!(whose, ".", id.name).into();
             let constant = Constant { init: m.initializer.as_ref(), ty: Some(Type::I32), within: Some((whose.clone(), before)), at: m.span, state: State::Waiting };
             if self.constants.insert(name.clone(), constant).is_some() {
                 return self.fail(m.span, format!("{} is declared twice", id.name));
@@ -280,14 +280,14 @@ impl<'a> Compiler<'a> {
         let Expression::Identifier(i) = strip(object) else { return Ok(None) };
         let (object, name) = (i.name.as_str(), self.src.text_of(name));
         if let Some(whose) = self.enum_named(object, i.span) {
-            let full: Rc<str> = format!("{whose}.{name}").into();
+            let full: Rc<str> = cat!(whose, ".", name).into();
             if !self.constants.contains_key(&full) {
                 return self.fail(at, format!("{object} has no member {name}"));
             }
             return self.known(&full, at).map(Some);
         }
         if let Some(class) = self.unique(object, i.span) {
-            let full: Rc<str> = format!("{class}::{name}").into();
+            let full: Rc<str> = cat!(class, "::", name).into();
             return if self.constants.contains_key(&full) { self.known(&full, at).map(Some) } else { Ok(None) };
         }
         Ok(if object == "Math" && self.unique(object, i.span).is_none() { of_math(name) } else { None })
@@ -350,7 +350,7 @@ impl<'a> Compiler<'a> {
             Expression::BooleanLiteral(b) => Some(Number::Bool(b.value)),
             Expression::Identifier(i) => {
                 let name = i.name.as_str();
-                let own = within.map(|w| Rc::from(format!("{w}.{name}"))).filter(|n| self.constants.contains_key(n));
+                let own = within.map(|w| Rc::from(cat!(w, ".", name))).filter(|n| self.constants.contains_key(n));
                 match own {
                     Some(own) => Some(self.known(&own, i.span)?),
                     None => match (self.constant_named(name, i.span)?, name) {

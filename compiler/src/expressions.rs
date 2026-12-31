@@ -151,7 +151,7 @@ impl<'a> Compiler<'a> {
             Expression::BooleanLiteral(b) => Ok(Value { code: format!("(i32.const {})", i32::from(b.value)), ty: Type::Bool }),
             Expression::NullLiteral(_) => Ok(Value { code: self.types.null_of(want), ty: Type::Null }),
             Expression::ThisExpression(t) => match self.find("this")? {
-                Some(l) => Ok(Value { code: format!("(local.get ${})", l.wat), ty: l.ty }),
+                Some(l) => Ok(Value { code: cat!("(local.get $", l.wat, ")"), ty: l.ty }),
                 None if self.frames.iter().any(|f| f.building.is_some()) => self.fail(t.span, "this is used before all readonly fields are set: only its fields are set here"),
                 None => self.fail(t.span, "no this here"),
             },
@@ -229,7 +229,7 @@ impl<'a> Compiler<'a> {
             }
         }
         let lead = if text.starts_with('.') { "0" } else { "" }; // WAT has no `.5`
-        Ok(Value { code: format!("({}.const {minus}{lead}{text})", ty.kind()), ty })
+        Ok(Value { code: cat!("(", ty.kind(), ".const ", minus, lead, text, ")"), ty })
     }
 
     /// A whole number written out whose value is no i32: as the argument of a conversion it is an i64, or refused.
@@ -273,7 +273,7 @@ impl<'a> Compiler<'a> {
                 self.closures.push(format!("(func ${unique}.closure (type $fn.{n}.t) (param $env (ref null $clo.{n})) {}{result}\n  (call ${unique} {}))", heads.join(" "), args.join(" ")));
                 self.closures.push(format!("(global ${unique}.closure (ref $clo.{n}) (struct.new $clo.{n} (ref.func ${unique}.closure)))"));
             }
-            return Ok(Some(Value { code: format!("(global.get ${unique}.closure)"), ty: Type::Fn(signature) }));
+            return Ok(Some(Value { code: cat!("(global.get $", unique, ".closure)"), ty: Type::Fn(signature) }));
         }
         // of another module's type where that is asked for and the function fits it
         let outer = match want {
@@ -294,8 +294,8 @@ impl<'a> Compiler<'a> {
             _ => {}
         }
         self.function_types.insert(unique.clone(), (ty, signature.outer.clone()));
-        self.closure_names.push(format!("${unique}"));
-        Ok(Some(Value { code: format!("(ref.func ${unique})"), ty: Type::Bare(signature) }))
+        self.closure_names.push(cat!("$", unique));
+        Ok(Some(Value { code: cat!("(ref.func $", unique, ")"), ty: Type::Bare(signature) }))
     }
 
     pub fn name(&mut self, i: &'a IdentifierReference<'a>) -> Res<Value> {
@@ -339,7 +339,7 @@ impl<'a> Compiler<'a> {
     fn cast_to(&mut self, a: &'a TSAsExpression<'a>, to: Type, opt: bool) -> Res<Value> {
         let v = self.expr(&a.expression, Some(&to))?;
         let strict = to.is_strict();
-        let there = move |code: String, from_opt: bool| if from_opt && !opt && strict { format!("(ref.as_non_null {code})") } else { code };
+        let there = move |code: String, from_opt: bool| if from_opt && !opt && strict { cat!("(ref.as_non_null ", code, ")") } else { code };
         if v.ty.is_null() && to.is_reference() {
             return Ok(Value { code: there(v.code, true), ty: to });
         }
@@ -354,7 +354,7 @@ impl<'a> Compiler<'a> {
             (Type::Ref(class), Type::Ref(from)) => self.is_subclass(from.id, class.id),
             (Type::Ref(_), Type::Thrown) => false,
             // what does not implement it traps at the first call: is<I>(x) asks
-            (Type::Interface(_), Type::Thrown) => return Ok(Value { code: format!("(ref.cast (ref {}$VObject) {})", if opt { "null " } else { "" }, v.code), ty: to }),
+            (Type::Interface(_), Type::Thrown) => return Ok(Value { code: cat!("(ref.cast (ref ", if opt { "null " } else { "" }, "$VObject) ", v.code, ")"), ty: to }),
             (Type::Ref(class), Type::Interface(from)) => {
                 if !self.may_be(&v.ty, class) {
                     return self.fail(a.span, format!("{} does not implement {}", class.name, from.name));
@@ -369,7 +369,7 @@ impl<'a> Compiler<'a> {
             }
             (Type::Array(_) | Type::I31, Type::Thrown) => {
                 let wasm = if opt { self.types.loose(&to) } else { self.types.wasm(&to) };
-                return Ok(Value { code: format!("(ref.cast {wasm} {})", v.code), ty: to });
+                return Ok(Value { code: cat!("(ref.cast ", wasm, " ", v.code, ")"), ty: to });
             }
             (Type::Exn, from) if !matches!(from, Type::Exn | Type::Null) => return self.fail(a.span, crate::module::HOW_EXN),
             (Type::Thrown | Type::Array(_) | Type::Str | Type::Extern | Type::Exn | Type::Fn(_), from) if self.fits(&to, from) => return Ok(Value { code: there(v.code, from_opt), ty: to }),
@@ -380,7 +380,7 @@ impl<'a> Compiler<'a> {
             self.told_apart(a.span, &v.ty, class)?;
         }
         let name = if matches!(to, Type::Interface(_)) { "VObject".into() } else { class.name.clone() };
-        let code = if known { there(v.code, from_opt) } else { format!("(ref.cast (ref {}${name}) {})", if opt { "null " } else { "" }, v.code) };
+        let code = if known { there(v.code, from_opt) } else { cat!("(ref.cast (ref ", if opt { "null " } else { "" }, "$", name, ") ", v.code, ")") };
         Ok(Value { code, ty: to })
     }
 
@@ -408,7 +408,7 @@ impl<'a> Compiler<'a> {
             if get.is_abstract() {
                 return self.fail(m.span, format!("super.{name} is abstract: there is no function to call"));
             }
-            return Ok(Value { code: format!("(call {} (local.get $this))", get.wat_name()), ty: get.ret });
+            return Ok(Value { code: cat!("(call ", get.wat_name(), " (local.get $this))"), ty: get.ret });
         }
         let o = self.object(m.object, m.optional)?;
         if let Type::Ref(c) | Type::View(c) = o.ty.sure() {
@@ -417,7 +417,7 @@ impl<'a> Compiler<'a> {
         self.when_field(o.ty.sure(), name, m.span)?;
         let o = self.present(o, m.optional, m.span)?;
         if matches!(o.ty, Type::Array(_)) && self.src.text_of(m.name) == "length" {
-            return Ok(Value { code: format!("(array.len {})", Self::untested(&o.code)), ty: Type::I32 });
+            return Ok(Value { code: cat!("(array.len ", Self::untested(&o.code), ")"), ty: Type::I32 });
         }
         if matches!(o.ty, Type::Str) && name == "length" {
             return Ok(self.text_length(&o));
@@ -430,7 +430,7 @@ impl<'a> Compiler<'a> {
         }
         match self.field_of(&o.ty, m.name) {
             Some((class, f)) => {
-                let code = format!("(struct.get{} ${} ${} {})", Pack::how(f.pack), class.name, f.name, Self::untested(&o.code));
+                let code = cat!("(struct.get", Pack::how(f.pack), " $", class.name, " $", f.name, " ", Self::untested(&o.code), ")");
                 if let Type::Opt(there) = &f.ty
                     && f.readonly
                     && self.told_of(m.object, f.name)
@@ -453,7 +453,9 @@ impl<'a> Compiler<'a> {
 
     /// The getter or the setter of [name], itself or of a base.
     pub fn accessor(&self, class: ClassId, kind: &str, name: &str) -> Option<Method<'a>> {
-        self.method(class, &format!("{kind}:{name}")).cloned()
+        // the method `kind:name`, without the name being made
+        let is = |n: &str| n.len() == kind.len() + 1 + name.len() && n.starts_with(kind) && n.as_bytes()[kind.len()] == b':' && n.ends_with(name);
+        self.bases(class).find_map(|c| self.classes[c].methods.iter().find(|m| is(m.name))).cloned()
     }
 
     /// What `C.name` is in the module when [object] is a class: whether there is one is not looked at.
@@ -466,7 +468,7 @@ impl<'a> Compiler<'a> {
         if let Some(&id) = class.as_ref().and_then(|c| self.class_ids.get(c)) {
             self.may_name(id, name, true, i.span)?;
         }
-        let whole: Option<Rc<str>> = class.map(|c| format!("{c}::{name}").into());
+        let whole: Option<Rc<str>> = class.map(|c| cat!(c, "::", name).into());
         if let Some(whole) = &whole {
             self.when_static(whole, i.span)?;
         }
@@ -508,7 +510,7 @@ impl<'a> Compiler<'a> {
                 if !v.ty.is_bool() {
                     return self.fail(u.span, "! is for a bool (a reference is compared with null)");
                 }
-                Ok(Value { code: format!("(i32.eqz {})", v.code), ty: Type::Bool })
+                Ok(Value { code: cat!("(i32.eqz ", v.code, ")"), ty: Type::Bool })
             }
             UnaryOperator::UnaryNegation => {
                 if is_literal(&u.argument) {
@@ -519,7 +521,7 @@ impl<'a> Compiler<'a> {
                     return self.fail(u.span, "- is for a number");
                 }
                 let t = v.ty.kind();
-                let code = if v.ty.is_whole() { format!("({t}.sub ({t}.const 0) {})", v.code) } else { format!("({t}.neg {})", v.code) };
+                let code = if v.ty.is_whole() { cat!("(", t, ".sub (", t, ".const 0) ", v.code, ")") } else { cat!("(", t, ".neg ", v.code, ")") };
                 Ok(Value { code, ty: v.ty })
             }
             UnaryOperator::BitwiseNot => {
@@ -528,7 +530,7 @@ impl<'a> Compiler<'a> {
                     return self.fail(u.span, "~ is for i32 and i64");
                 }
                 let t = v.ty.kind();
-                Ok(Value { code: format!("({t}.xor {} ({t}.const -1))", v.code), ty: v.ty })
+                Ok(Value { code: cat!("(", t, ".xor ", v.code, " (", t, ".const -1))"), ty: v.ty })
             }
             UnaryOperator::UnaryPlus => self.fail(u.span, "this operator is not in the subset"),
             _ => self.fail(u.span, format!("this expression is not in the subset ({})", self.src.text_of(u.span))),
@@ -569,7 +571,7 @@ impl<'a> Compiler<'a> {
         }
         let ty = ty.clone();
         let (a, b) = (coerced(a, &ty), coerced(b, &ty));
-        Ok(Value { code: format!("{}(if (result {}) {test} (then {}) (else {}))", self.hint(&c.test, false), self.types.wasm(&ty), a.code, b.code), ty })
+        Ok(Value { code: cat!(self.hint(&c.test, false), "(if (result ", self.types.wasm(&ty), ") ", test, " (then ", a.code, ") (else ", b.code, "))"), ty })
     }
 
     fn logical(&mut self, l: &'a LogicalExpression<'a>) -> Res<Value> {
@@ -583,7 +585,8 @@ impl<'a> Compiler<'a> {
         let a = self.condition(&l.left)?;
         let is_or = l.operator == LogicalOperator::Or;
         let b = self.scoped(|c| Ok(c.narrow(&l.left, !is_or)? + &c.condition(&l.right)?))?;
-        let code = if is_or { format!("(if (result i32) {a} (then (i32.const 1)) (else {b}))") } else { format!("(if (result i32) {a} (then {b}) (else (i32.const 0)))") };
+        let code =
+            if is_or { cat!("(if (result i32) ", a, " (then (i32.const 1)) (else ", b, "))") } else { cat!("(if (result i32) ", a, " (then ", b, ") (else (i32.const 0)))") };
         Ok(Value { code, ty: Type::Bool })
     }
 
@@ -606,8 +609,8 @@ impl<'a> Compiler<'a> {
                 return self.fail(e.span, "references are equal or not");
             }
             let one = match (&l.ty, &r.ty) {
-                (l_ty, Type::Null) if is_reference(l_ty) => format!("(ref.is_null {})", l.code),
-                (Type::Null, r_ty) if is_reference(r_ty) => format!("(ref.is_null {})", r.code),
+                (l_ty, Type::Null) if is_reference(l_ty) => cat!("(ref.is_null ", l.code, ")"),
+                (Type::Null, r_ty) if is_reference(r_ty) => cat!("(ref.is_null ", r.code, ")"),
                 (Type::Array(a), Type::Array(b)) if !l.ty.is_same(&r.ty) => {
                     let _ = (a, b);
                     let (l, r) = (self.types.show(&l.ty), self.types.show(&r.ty));
@@ -615,12 +618,12 @@ impl<'a> Compiler<'a> {
                 }
                 (l_ty, r_ty) if is_object(l_ty) && is_object(r_ty) => {
                     // `unknown` is any reference: only those of GC have an identity. Another one (of the host) traps
-                    let eq = |ty: &Type, code: &str| if matches!(ty, Type::Thrown) { format!("(ref.cast (ref null eq) {code})") } else { code.to_string() };
-                    format!("(ref.eq {} {})", eq(l_ty, &l.code), eq(r_ty, &r.code))
+                    let eq = |ty: &Type, code: &str| if matches!(ty, Type::Thrown) { cat!("(ref.cast (ref null eq) ", code, ")") } else { code.to_string() };
+                    cat!("(ref.eq ", eq(l_ty, &l.code), " ", eq(r_ty, &r.code), ")")
                 }
                 _ => return self.fail(e.span, "an externref, an exnref and a function reference are compared with null only"),
             };
-            let code = if name == "eq" { one } else { format!("(i32.eqz {one})") };
+            let code = if name == "eq" { one } else { cat!("(i32.eqz ", one, ")") };
             return Ok(Value { code, ty: Type::Bool });
         }
         if !l.ty.is_same(&r.ty) {
@@ -633,7 +636,7 @@ impl<'a> Compiler<'a> {
         let wide = matches!(&l.ty, Type::View(c) if self.types.wide.contains(&c.id));
         let t = if l.ty.is_number() { l.ty.kind() } else if wide { "i64" } else { "i32" };
         let sign = if t.starts_with('i') && !equality { "_s" } else { "" };
-        Ok(Value { code: format!("({t}.{name}{sign} {} {})", l.code, r.code), ty: Type::Bool })
+        Ok(Value { code: cat!("(", t, ".", name, sign, " ", l.code, " ", r.code, ")"), ty: Type::Bool })
     }
 
     /// Two numbers.
@@ -676,7 +679,7 @@ impl<'a> Compiler<'a> {
             return self.fail(at, format!("{sign} is for i32 and i64"));
         }
         let signed = if whole && matches!(name, "div" | "rem") { "_s" } else { "" };
-        Ok(Value { code: format!("({t}.{name}{signed} {} {})", l.code, r.code), ty: l.ty })
+        Ok(Value { code: cat!("(", t, ".", name, signed, " ", l.code, " ", r.code, ")"), ty: l.ty })
     }
 
     pub fn condition(&mut self, e: &'a Expression<'a>) -> Res<String> {

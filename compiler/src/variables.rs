@@ -118,19 +118,19 @@ impl<'a> Compiler<'a> {
     }
 
     pub fn read_local(&mut self, l: &Local) -> String {
-        if l.cell { Self::checked(format!("(struct.get $cell.{} $v (local.get ${}))", self.types.cell(&l.ty), l.wat), &l.ty) } else { format!("(local.get ${})", l.wat) }
+        if l.cell { Self::checked(format!("(struct.get $cell.{} $v (local.get ${}))", self.types.cell(&l.ty), l.wat), &l.ty) } else { cat!("(local.get $", l.wat, ")") }
     }
 
     pub fn write_local(&mut self, l: &Local, value: &str) -> String {
-        if l.cell { format!("(struct.set $cell.{} $v (local.get ${}) {value})", self.types.cell(&l.ty), l.wat) } else { format!("(local.set ${} {value})", l.wat) }
+        if l.cell { format!("(struct.set $cell.{} $v (local.get ${}) {value})", self.types.cell(&l.ty), l.wat) } else { cat!("(local.set $", l.wat, " ", value, ")") }
     }
 
     /// The first value of a variable: a cell is made at each declaration, so each turn of a loop has its own.
     pub fn start_local(&mut self, l: &Local, value: Option<&str>) -> String {
         match (l.cell, value) {
-            (true, Some(value)) => format!("(local.set ${} {})", l.wat, self.new_cell(&l.ty, value)),
+            (true, Some(value)) => cat!("(local.set $", l.wat, " ", self.new_cell(&l.ty, value), ")"),
             (true, None) => format!("(local.set ${} (struct.new_default $cell.{}))", l.wat, self.types.cell(&l.ty)),
-            (false, Some(value)) => format!("(local.set ${} {value})", l.wat),
+            (false, Some(value)) => cat!("(local.set $", l.wat, " ", value, ")"),
             (false, None) => String::new(),
         }
     }

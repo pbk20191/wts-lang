@@ -133,7 +133,7 @@ impl<'a> Compiler<'a> {
         let i = self.find(counter)?.expect("the head declares it").wat;
         let lanes = 16 / l.bytes.unwrap_or(4);
         let k = self.frame().next();
-        let start: String = l.sums.iter().map(|(_, v, _)| format!("(local.set ${v} (v128.const i32x4 0 0 0 0))")).collect();
+        let start: String = l.sums.iter().map(|(_, v, _)| cat!("(local.set $", v, " (v128.const i32x4 0 0 0 0))")).collect();
         let mut after = String::new();
         for (name, v, lane) in &l.sums {
             let s = self.find(name)?.expect("found before").wat;
@@ -147,7 +147,7 @@ impl<'a> Compiler<'a> {
             n = n.code
         );
         let apart = self.apart(&l)?;
-        Ok(if apart.is_empty() { turns } else { format!("(if {apart} (then {turns}))") })
+        Ok(if apart.is_empty() { turns } else { cat!("(if ", apart, " (then ", turns, "))") })
     }
 
     /// The name of the counter, and where it ends.
@@ -203,7 +203,7 @@ impl<'a> Compiler<'a> {
                     let Some(lane) = lane else { return self.fail(d.span, format!("@vectorize: {name} is an i32, i64, f32 or f64, and says so: const {name}: f32 = ..")) };
                     let value = self.vector(init, &lane, l)?;
                     let wat = self.typed_temp("v128");
-                    code += &format!("(local.set ${wat} {value})");
+                    code += &cat!("(local.set $", wat, " ", value, ")");
                     l.vectors.insert(name, (wat, lane));
                 }
                 Ok(code)
@@ -223,9 +223,9 @@ impl<'a> Compiler<'a> {
                         let (lane, memory, address) = self.vector_row(m, l, true)?;
                         let mut value = self.vector(&a.right, &lane, l)?;
                         if let Some(op) = op {
-                            value = self.lanes(op, &lane, &format!("(v128.load{memory} {address})"), &value, a.span)?;
+                            value = self.lanes(op, &lane, &cat!("(v128.load", memory, " ", address, ")"), &value, a.span)?;
                         }
-                        Ok(format!("(v128.store{memory} {address} {value})"))
+                        Ok(cat!("(v128.store", memory, " ", address, " ", value, ")"))
                     }
                     AssignmentTarget::AssignmentTargetIdentifier(i) if op == Some(BinaryOperator::Addition) => {
                         let name = i.name.as_str();
@@ -241,7 +241,7 @@ impl<'a> Compiler<'a> {
                         let value = self.vector(&a.right, &lane, l)?;
                         let wat = self.typed_temp("v128");
                         l.sums.push((name, wat.clone(), lane.clone()));
-                        Ok(format!("(local.set ${wat} ({}.add (local.get ${wat}) {value}))", lane.shape()))
+                        Ok(cat!("(local.set $", wat, " (", lane.shape(), ".add (local.get $", wat, ") ", value, "))"))
                     }
                     _ => self.fail(a.span, WHAT),
                 }
@@ -333,7 +333,7 @@ impl<'a> Compiler<'a> {
             let v = self.expr(e, Some(&lane.ty))?;
             self.check_fits(e.span(), &lane.ty, &v.ty)?;
             self.same_each_turn(&v.code, e.span())?;
-            return Ok(format!("({shape}.splat {})", v.code));
+            return Ok(cat!("(", shape, ".splat ", v.code, ")"));
         }
         match e {
             Expression::Identifier(i) if i.name == l.counter => {
@@ -341,10 +341,10 @@ impl<'a> Compiler<'a> {
                     return self.fail(i.span, format!("@vectorize: {} is an i32, and here is a lane of {}", l.counter, lane.ty.kind()));
                 }
                 let i = self.find(l.counter)?.expect("the head declares it").wat;
-                Ok(format!("(i32x4.add (i32x4.splat (local.get ${i})) (v128.const i32x4 0 1 2 3))"))
+                Ok(cat!("(i32x4.add (i32x4.splat (local.get $", i, ")) (v128.const i32x4 0 1 2 3))"))
             }
             Expression::Identifier(i) => match l.vectors.get(i.name.as_str()) {
-                Some((wat, of)) if of.ty.kind() == lane.ty.kind() => Ok(format!("(local.get ${wat})")),
+                Some((wat, of)) if of.ty.kind() == lane.ty.kind() => Ok(cat!("(local.get $", wat, ")")),
                 Some((_, of)) => self.fail(i.span, format!("@vectorize: {} is of {} and here is a lane of {}", i.name, of.ty.kind(), lane.ty.kind())),
                 None => self.fail(i.span, format!("@vectorize: {} changes in the loop and is read in it", i.name)),
             },
@@ -353,13 +353,13 @@ impl<'a> Compiler<'a> {
                 if of.ty.kind() != lane.ty.kind() {
                     return self.fail(m.span, format!("@vectorize: a row of {} where a lane is {}: numbers are not converted here", of.ty.kind(), lane.ty.kind()));
                 }
-                Ok(format!("(v128.load{memory} {address})"))
+                Ok(cat!("(v128.load", memory, " ", address, ")"))
             }
             Expression::UnaryExpression(u) => {
                 let v = self.vector(&u.argument, lane, l)?;
                 match u.operator {
-                    UnaryOperator::UnaryNegation => Ok(format!("({shape}.neg {v})")),
-                    UnaryOperator::BitwiseNot if !lane.is_float() => Ok(format!("(v128.not {v})")),
+                    UnaryOperator::UnaryNegation => Ok(cat!("(", shape, ".neg ", v, ")")),
+                    UnaryOperator::BitwiseNot if !lane.is_float() => Ok(cat!("(v128.not ", v, ")")),
                     _ => self.fail(u.span, format!("@vectorize: {} is no instruction of {shape}", u.operator.as_str())),
                 }
             }
@@ -385,8 +385,8 @@ impl<'a> Compiler<'a> {
                 };
                 let args = c.arguments.iter().map(|a| self.argument(a)).collect::<Res<Vec<_>>>()?;
                 match (math, args.as_slice()) {
-                    (Some(name @ ("sqrt" | "abs" | "floor" | "ceil" | "trunc")), [a]) if lane.is_float() => Ok(format!("({shape}.{name} {})", self.vector(a, lane, l)?)),
-                    (Some(name @ ("min" | "max")), [a, b]) if lane.is_float() => Ok(format!("({shape}.{name} {} {})", self.vector(a, lane, l)?, self.vector(b, lane, l)?)),
+                    (Some(name @ ("sqrt" | "abs" | "floor" | "ceil" | "trunc")), [a]) if lane.is_float() => Ok(cat!("(", shape, ".", name, " ", self.vector(a, lane, l)?, ")")),
+                    (Some(name @ ("min" | "max")), [a, b]) if lane.is_float() => Ok(cat!("(", shape, ".", name, " ", self.vector(a, lane, l)?, " ", self.vector(b, lane, l)?, ")")),
                     _ => self.fail(c.span, "@vectorize: the calls are Math.sqrt, abs, floor, ceil, trunc, min and max of f32 or f64"),
                 }
             }
@@ -397,16 +397,16 @@ impl<'a> Compiler<'a> {
     fn lanes(&self, op: BinaryOperator, lane: &Lane, a: &str, b: &str, at: Span) -> Res<String> {
         let shape = lane.shape();
         let instruction = match op {
-            BinaryOperator::Addition => format!("{shape}.add"),
-            BinaryOperator::Subtraction => format!("{shape}.sub"),
-            BinaryOperator::Multiplication => format!("{shape}.mul"),
-            BinaryOperator::Division if lane.is_float() => format!("{shape}.div"),
+            BinaryOperator::Addition => cat!(shape, ".add"),
+            BinaryOperator::Subtraction => cat!(shape, ".sub"),
+            BinaryOperator::Multiplication => cat!(shape, ".mul"),
+            BinaryOperator::Division if lane.is_float() => cat!(shape, ".div"),
             BinaryOperator::BitwiseAnd if !lane.is_float() => "v128.and".into(),
             BinaryOperator::BitwiseOR if !lane.is_float() => "v128.or".into(),
             BinaryOperator::BitwiseXOR if !lane.is_float() => "v128.xor".into(),
             _ => return self.fail(at, format!("@vectorize: {} is no instruction of {shape}", op.as_str())),
         };
-        Ok(format!("({instruction} {a} {b})"))
+        Ok(cat!("(", instruction, " ", a, " ", b, ")"))
     }
 
     /// What has to hold before the first turn: no row that is written lies within 16 bytes of another that the same turn reads or writes,
@@ -421,13 +421,13 @@ impl<'a> Compiler<'a> {
                     }
                     continue;
                 }
-                let d = format!("(i32.sub {} {})", a.address, b.address);
-                let test = format!("(i32.or (i32.eqz {d}) (i32.ge_u (i32.add {d} (i32.const 15)) (i32.const 31)))");
+                let d = cat!("(i32.sub ", a.address, " ", b.address, ")");
+                let test = cat!("(i32.or (i32.eqz ", d, ") (i32.ge_u (i32.add ", d, " (i32.const 15)) (i32.const 31)))");
                 if !tests.contains(&test) {
                     tests.push(test);
                 }
             }
         }
-        Ok(tests.into_iter().reduce(|a, b| format!("(i32.and {a} {b})")).unwrap_or_default())
+        Ok(tests.into_iter().reduce(|a, b| cat!("(i32.and ", a, " ", b, ")")).unwrap_or_default())
     }
 }

@@ -64,7 +64,7 @@ impl<'a> Compiler<'a> {
             if when.is_some_and(|w| !crate::features::on(w)) || (f.exported.is_none() && self.unwritten.contains(&f.name)) || (checking && !self.check_names.contains(&f.name)) {
                 continue;
             }
-            let (name, params, ret) = (format!("${}", f.name), f.params.clone(), f.ret.clone());
+            let (name, params, ret) = (cat!("$", f.name), f.params.clone(), f.ret.clone());
             // a build by modules: another module's function is imported, a copy of a generic is every module's own
             let (theirs, cross) = if f.generic { (None, None) } else { (self.imported_from(f.decl.span, &f.name), self.export_to_others(f.decl.span, &f.name)) };
             let exported = f.exported.filter(|_| self.exports_to_page(f.decl.span));
@@ -100,13 +100,13 @@ impl<'a> Compiler<'a> {
         in_table.append(&mut self.closure_names);
         if self.throws && self.units.is_some() {
             // one tag for all the modules, or a throw of one is not caught by another
-            out.insert(after_imports, format!("(import \"{}\" \"{}\" (tag $thrown (param anyref)))", crate::units::RUNTIME, crate::units::THROWN));
+            out.insert(after_imports, cat!("(import \"", crate::units::RUNTIME, "\" \"", crate::units::THROWN, "\" (tag $thrown (param anyref)))"));
         } else if self.throws {
             out.push("(tag $thrown (param anyref))".into());
         }
         if self.looks && self.units.is_some() {
-            out.insert(after_imports, format!("(import \"{}\" \"wts.index\" (global $wts.index (mut i32)))", crate::units::RUNTIME));
-            out.insert(after_imports, format!("(import \"{}\" \"wts.count\" (global $wts.count (mut i32)))", crate::units::RUNTIME));
+            out.insert(after_imports, cat!("(import \"", crate::units::RUNTIME, "\" \"wts.index\" (global $wts.index (mut i32)))"));
+            out.insert(after_imports, cat!("(import \"", crate::units::RUNTIME, "\" \"wts.count\" (global $wts.count (mut i32)))"));
         } else if self.looks {
             // what the index was, and how many rows there are, when a check of --debug-checks stops the module
             out.push("(global $wts.index (export \"wts.index\") (mut i32) (i32.const 0))".into());
@@ -115,7 +115,7 @@ impl<'a> Compiler<'a> {
         let mut seen = HashSet::default();
         in_table.retain(|name| seen.insert(name.clone()));
         if !in_table.is_empty() {
-            out.push(format!("(elem declare func {})", in_table.join(" ")));
+            out.push(cat!("(elem declare func ", in_table.join(" "), ")"));
         }
         out.extend(self.i32_text());
         out.extend(self.text_same().map(String::from));
@@ -146,7 +146,7 @@ impl<'a> Compiler<'a> {
             eprintln!("classes: {}", empty.join(" "));
         }
         let section = self.type_section(&alone, &types);
-        Ok(format!(";; Made by wtsc from {file_name}. Not to be changed by hand.\n(module\n{}{section}{functions}\n)\n", self.foreign.types()))
+        Ok(cat!(";; Made by wtsc from ", file_name, ". Not to be changed by hand.\n(module\n", self.foreign.types(), section, functions, "\n)\n"))
     }
 
     pub fn class_types(&mut self, classes: &[ClassId], out: &mut Vec<String>) {
@@ -156,13 +156,13 @@ impl<'a> Compiler<'a> {
             let base = c.base.map(|b| &self.classes[b]);
             let root = if c.is_reached { "$VObject " } else { "" };
             if c.table == class && !c.plain {
-                let base = base.map_or_else(|| if c.is_reached { "$VObject.vt ".into() } else { String::new() }, |b| format!("${}.vt ", self.classes[b.table].me.name));
+                let base = base.map_or_else(|| if c.is_reached { "$VObject.vt ".into() } else { String::new() }, |b| cat!("$", self.classes[b.table].me.name, ".vt "));
                 let mut slots: Vec<_> = if c.is_reached { vec![crate::interfaces::IT.to_string()] } else { Vec::new() };
-                slots.extend(c.slots.iter().map(|s| format!("(field ${s} (ref ${}))", self.slot_type(self.method(class, s).expect("a slot has a method")))));
-                out.push(format!("  (type ${name}.vt (sub {base}(struct {})))", slots.join(" ")));
+                slots.extend(c.slots.iter().map(|s| cat!("(field $", s, " (ref $", self.slot_type(self.method(class, s).expect("a slot has a method")), "))")));
+                out.push(cat!("  (type $", name, ".vt (sub ", base, "(struct ", slots.join(" "), ")))"));
             }
             let open = if self.is_open(class) { "" } else { "final " };
-            let base = base.map_or_else(|| root.to_string(), |b| format!("${} ", b.me.name));
+            let base = base.map_or_else(|| root.to_string(), |b| cat!("$", b.me.name, " "));
             let table = &self.classes[c.table].me.name;
             // the fields of a class of another module that it extends: as they are written there
             let theirs = self.foreign_fields(class).unwrap_or_default();
@@ -177,12 +177,12 @@ impl<'a> Compiler<'a> {
                         None if loose => self.types.loose(&f.ty),
                         None => self.types.wasm(&f.ty),
                     };
-                    if f.readonly { format!("(field ${} {ty})", f.name) } else { format!("(field ${} (mut {ty}))", f.name) }
+                    if f.readonly { cat!("(field $", f.name, " ", ty, ")") } else { cat!("(field $", f.name, " (mut ", ty, "))") }
                 })
                 .collect();
-            let vt = if c.plain { String::new() } else { format!("(field $vt (ref ${table}.vt)) ") };
+            let vt = if c.plain { String::new() } else { cat!("(field $vt (ref $", table, ".vt)) ") };
             let fields: Vec<_> = theirs.into_iter().chain(fields).collect();
-            out.push(format!("  (type ${name} (sub {open}{base}(struct {vt}{})))", fields.join(" ")));
+            out.push(cat!("  (type $", name, " (sub ", open, base, "(struct ", vt, fields.join(" "), ")))"));
             out.extend(self.mark(class));
         }
     }
@@ -195,8 +195,8 @@ impl<'a> Compiler<'a> {
             }
             // what is declared is at least what the memory that comes has. V8 takes no more than 16 GiB of a memory64
             let most = if m.wide { 262_144 } else { crate::outside::MOST[0] };
-            let limits = format!("{}0{}", if m.wide { "i64 " } else { "" }, if m.shared { format!(" {most} shared") } else { String::new() });
-            out.push(format!("(import \"{}\" \"{}\" (memory ${} {limits}))", m.from.module, m.from.name, m.name()));
+            let limits = cat!(if m.wide { "i64 " } else { "" }, "0", if m.shared { format!(" {most} shared") } else { String::new() });
+            out.push(cat!("(import \"", m.from.module, "\" \"", m.from.name, "\" (memory $", m.name(), " ", limits, "))"));
         }
         for f in &self.functions {
             let Some(from) = &f.from else { continue };
@@ -206,17 +206,17 @@ impl<'a> Compiler<'a> {
             let params = self.types.params(f.params.iter().map(|p| &p.ty));
             let result = self.types.result(&f.ret);
             // of a module with a binary: by its type there, the same type
-            let ty = self.foreign_import(&f.name).unwrap_or_else(|| format!("{params}{result}"));
+            let ty = self.foreign_import(&f.name).unwrap_or_else(|| cat!(params, result));
             let hints = self.hints(f.decl.span);
             // Binaryen reads what stands before a function, and not what stands before it inside an import
             out.push(match hints.as_str() {
-                "" => format!("(import \"{}\" \"{}\" (func ${} {ty}))", from.module, from.name, f.name),
-                _ => format!("{hints}(func ${} (import \"{}\" \"{}\") {ty})", f.name, from.module, from.name),
+                "" => cat!("(import \"", from.module, "\" \"", from.name, "\" (func $", f.name, " ", ty, "))"),
+                _ => cat!(hints, "(func $", f.name, " (import \"", from.module, "\" \"", from.name, "\") ", ty, ")"),
             });
         }
         for g in &self.globals {
             if let Some(from) = self.foreign.globals.get(&g.name) {
-                out.push(format!("(import \"{}\" \"{}\" (global ${} {}))", from.module, from.name, g.name, from.wasm));
+                out.push(cat!("(import \"", from.module, "\" \"", from.name, "\" (global $", g.name, " ", from.wasm, "))"));
             }
         }
     }
@@ -258,21 +258,21 @@ impl<'a> Compiler<'a> {
         if full {
             self.full.insert(g.name.clone());
         }
-        let ty = if g.constant && !segment { ty } else { format!("(mut {ty})") };
-        Some(format!("(import \"{module}\" \"{key}\" (global ${} {ty}))", g.name))
+        let ty = if g.constant && !segment { ty } else { cat!("(mut ", ty, ")") };
+        Some(cat!("(import \"", module, "\" \"", key, "\" (global $", g.name, " ", ty, "))"))
     }
 
     fn global_variable(&mut self, g: &crate::compiler::Global<'a>, out: &mut Vec<String>) -> Res<()> {
-        let export = self.export_to_others(g.span, &g.name).map_or(String::new(), |k| format!(" (export \"{k}\")"));
+        let export = self.export_to_others(g.span, &g.name).map_or(String::new(), |k| cat!(" (export \"", k, "\")"));
         if let Some(line) = self.module_global_line(g)? {
-            let line = if export.is_empty() || line.is_empty() { line } else { line.replacen(&format!("(global ${} ", g.name), &format!("(global ${}{export} ", g.name), 1) };
+            let line = if export.is_empty() || line.is_empty() { line } else { line.replacen(&cat!("(global $", g.name, " "), &cat!("(global $", g.name, export, " "), 1) };
             out.extend(Some(line).filter(|l| !l.is_empty()));
             return Ok(());
         }
         // an array of numbers written out: a data segment, made an array once when the module starts (segments.rs)
         if g.constant && self.global_of_segment(&g.name, &g.ty, g.init)? {
             let (ty, zero) = (self.types.loose(&g.ty), self.types.zero_of(&g.ty));
-            out.push(format!("(global ${}{export} (mut {ty}) {zero})", g.name));
+            out.push(cat!("(global $", g.name, export, " (mut ", ty, ") ", zero, ")"));
             return Ok(());
         }
         let start = match (g.init, g.ty.is_reference()) {
@@ -291,7 +291,7 @@ impl<'a> Compiler<'a> {
                 }
                 let n = self.constant(of, Some(&Type::I32))?.value();
                 self.check_fits(g.span, &Type::I32, &n.ty)?;
-                format!("(ref.i31 {})", n.code)
+                cat!("(ref.i31 ", n.code, ")")
             }
             (None | Some(Expression::NullLiteral(_)), false) if g.ty.is_maybe() => self.types.zero_of(&g.ty),
             (None, false) if matches!(g.ty, Type::View(_)) => self.types.zero_of(&g.ty),
@@ -304,7 +304,7 @@ impl<'a> Compiler<'a> {
             _ => return self.fail(g.span, "a variable at the top starts as a constant: a number, a text, null, or new C(..) and [..] of constants"),
         };
         let ty = self.types.loose(&g.ty);
-        out.push(if g.constant { format!("(global ${}{export} {ty} {start})", g.name) } else { format!("(global ${}{export} (mut {ty}) {start})", g.name) });
+        out.push(if g.constant { cat!("(global $", g.name, export, " ", ty, " ", start, ")") } else { cat!("(global $", g.name, export, " (mut ", ty, ") ", start, ")") });
         Ok(())
     }
 
@@ -318,15 +318,15 @@ impl<'a> Compiler<'a> {
         let table = &self.classes[c.table].me.name;
         let asked = if c.is_reached { self.interface_entries(class) } else { Vec::new() };
         // of the interfaces' methods: a struct of their own where the class implements one
-        let theirs: Vec<_> = asked.iter().map(|a| a.as_ref().map_or_else(|n| format!("(ref.null $method.{n}.t)"), |f| format!("(ref.func {f})"))).collect();
+        let theirs: Vec<_> = asked.iter().map(|a| a.as_ref().map_or_else(|n| format!("(ref.null $method.{n}.t)"), |f| cat!("(ref.func ", f, ")"))).collect();
         let of_interfaces = if self.units.is_some() {
             self.unit_interface_tables(class)
         } else if asked.iter().any(Result::is_ok) {
-            format!("(struct.new $VObject.it {})", theirs.join(" "))
+            cat!("(struct.new $VObject.it ", theirs.join(" "), ")")
         } else {
             "(ref.null none)".to_string()
         };
-        let entries: Vec<_> = c.is_reached.then_some(of_interfaces).into_iter().chain(slots.iter().map(|s| format!("(ref.func {s})"))).collect();
+        let entries: Vec<_> = c.is_reached.then_some(of_interfaces).into_iter().chain(slots.iter().map(|s| cat!("(ref.func ", s, ")"))).collect();
         if !c.decl.r#abstract {
             in_table.extend(asked.into_iter().flatten());
         }
@@ -338,12 +338,12 @@ impl<'a> Compiler<'a> {
         let theirs = |this: &Self, name: &str| if generic { None } else { this.imported_from(this.classes[class].decl.span, name) };
         let cross = |this: &Self, name: &str| if generic { None } else { this.export_to_others(this.classes[class].decl.span, name) };
         if !c.plain && !c.decl.r#abstract {
-            let vtable = format!("{}.vtable", me.name);
+            let vtable = cat!(me.name, ".vtable");
             out.push(match theirs(self, &vtable) {
-                Some((module, key)) => format!("(import \"{module}\" \"{key}\" (global ${vtable} (ref ${table}.vt)))"),
+                Some((module, key)) => cat!("(import \"", module, "\" \"", key, "\" (global $", vtable, " (ref $", table, ".vt)))"),
                 None => {
-                    let export = cross(self, &vtable).map_or(String::new(), |k| format!(" (export \"{k}\")"));
-                    format!("(global ${vtable}{export} (ref ${table}.vt) (struct.new ${table}.vt {}))", entries.join(" "))
+                    let export = cross(self, &vtable).map_or(String::new(), |k| cat!(" (export \"", k, "\")"));
+                    cat!("(global $", vtable, export, " (ref $", table, ".vt) (struct.new $", table, ".vt ", entries.join(" "), "))")
                 }
             });
         }
@@ -358,7 +358,7 @@ impl<'a> Compiler<'a> {
             self.importing = theirs(self, &whole).map(|(module, key)| (module, key, false));
             let shape = Shape {
                 class: Some(me.clone()),
-                table_type: (slot || asked).then(|| format!("${}", self.slot_type(&m))),
+                table_type: (slot || asked).then(|| cat!("$", self.slot_type(&m))),
                 this_in: if asked { Some("VObject".into()) } else { (slot && m.intro != class).then_some(intro) },
                 cross: cross(self, &whole),
                 ..Shape::default()
@@ -380,12 +380,13 @@ impl<'a> Compiler<'a> {
             let Some(body) = m.decl.value.body.as_deref() else { continue };
             let decl = self.classes[class].decl.span;
             let generic = !self.classes[class].env.is_empty();
-            self.importing = if generic { None } else { self.imported_from(decl, &m.wat_name()).map(|(module, key)| (module, key, false)) };
-            let cross = if generic { None } else { self.export_to_others(decl, &m.wat_name()) };
+            let name = m.wat_name();
+            self.importing = if generic { None } else { self.imported_from(decl, &name).map(|(module, key)| (module, key, false)) };
+            let cross = if generic { None } else { self.export_to_others(decl, &name) };
             let shape = Shape { class: Some(m.class.clone()), cross, ..Shape::default() };
-            self.note_hints(&m.wat_name(), m.decl.span);
+            self.note_hints(&name, m.decl.span);
             let (missing, errors) = (self.missing.len(), self.errors.len());
-            out.extend(self.unit(m.decl.span, |c| c.function(&m.wat_name(), &m.params, &m.ret, shape.clone(), |c| c.function_body(body))));
+            out.extend(self.unit(m.decl.span, |c| c.function(&name, &m.params, &m.ret, shape.clone(), |c| c.function_body(body))));
             if self.missing.len() > missing && self.errors.len() > errors {
                 // a copy of a class that was missing: the files are read again with it (compiler.rs, with_loaded), and in the same order
                 break;
@@ -396,14 +397,14 @@ impl<'a> Compiler<'a> {
 
     /// `$C.new`.
     pub fn maker(&mut self, me: &ClassRef, params: &[Param<'a>], body: impl FnOnce(&mut Self) -> Res<String>) -> Res<String> {
-        let name = format!("${}.new", me.name);
+        let name = cat!("$", me.name, ".new");
         let cross = self.unit_member(me, &name);
         self.function(&name, params, &Type::Ref(me.clone()), Shape { hands_on: true, cross, ..Shape::default() }, body)
     }
 
     /// `$C.constructor`.
     pub fn whole_constructor(&mut self, me: &ClassRef, params: &[Param<'a>], body: impl FnOnce(&mut Self) -> Res<String>) -> Res<String> {
-        let name = format!("${}.constructor", me.name);
+        let name = cat!("$", me.name, ".constructor");
         let cross = self.unit_member(me, &name);
         self.function(&name, params, &Type::Void, Shape { class: Some(me.clone()), constructs: true, cross, ..Shape::default() }, body)
     }
@@ -419,8 +420,8 @@ impl<'a> Compiler<'a> {
             let wasm = self.types.wasm(&ty);
             frame.scopes[0].insert("this", Local { wat: "this".into(), ty, constant: true, fixed: true, cell: false });
             head.push(match &shape.this_in {
-                Some(handed) => format!("(param $this.in (ref ${handed}))"),
-                None => format!("(param $this {wasm})"),
+                Some(handed) => cat!("(param $this.in (ref $", handed, "))"),
+                None => cat!("(param $this ", wasm, ")"),
             });
         }
         frame.constructs = frame.class.filter(|_| shape.constructs);
@@ -435,13 +436,13 @@ impl<'a> Compiler<'a> {
         let mut frame = Frame::new(&["this"], Some(me.id), Some(Type::Void));
         frame.constructs = Some(me.id);
         frame.scopes[0].insert("this", Local { wat: "this".into(), ty: Type::Ref(me.clone()), constant: true, fixed: true, cell: false });
-        let mut head = vec![format!("(param $this (ref ${}))", me.name)];
+        let mut head = vec![cat!("(param $this (ref $", me.name, "))")];
         for (name, local) in given {
             let local = Local { wat: frame.unique(name), ..local };
-            head.push(format!("(param ${} {})", local.wat, self.local_type(&local)));
+            head.push(cat!("(param $", local.wat, " ", self.local_type(&local), ")"));
             frame.scopes[0].insert(name, local);
         }
-        let name = format!("${}.constructor", me.name);
+        let name = cat!("$", me.name, ".constructor");
         let cross = self.unit_member(me, &name);
         self.finish_function(&name, frame, head, String::new(), &Type::Void, Shape { cross, ..Shape::default() }, body)
     }
@@ -453,15 +454,15 @@ impl<'a> Compiler<'a> {
             if let Type::Callee(callee) = &p.ty {
                 // no value: what the function takes from around it, as it was handed to this copy
                 let held: Vec<String> = callee.captures.iter().map(|_| frame.unique(p.name)).collect();
-                heads.extend(held.iter().zip(&callee.captures).map(|(name, wasm)| format!("(param ${name} {wasm})")));
+                heads.extend(held.iter().zip(&callee.captures).map(|(name, wasm)| cat!("(param $", name, " ", wasm, ")")));
                 frame.callees.insert(p.name, (callee.clone(), held));
                 continue;
             }
             let given = Local { wat: frame.unique(p.name), ty: p.ty.clone(), constant: false, fixed: !self.cells.is_assigned(p.at.start), cell: false };
-            heads.push(format!("(param ${} {})", given.wat, self.types.wasm(&p.ty)));
+            heads.push(cat!("(param $", given.wat, " ", self.types.wasm(&p.ty), ")"));
             let kept = if cells && self.cells.has(p.at.start) {
                 let cell = Local { wat: frame.unique(p.name), cell: true, ..given.clone() };
-                frame.locals.push(format!("(local ${} {})", cell.wat, self.local_type(&cell)));
+                frame.locals.push(cat!("(local $", cell.wat, " ", self.local_type(&cell), ")"));
                 let value = self.read_local(&given);
                 start.push(self.start_local(&cell, Some(&value)));
                 cell
@@ -494,19 +495,19 @@ impl<'a> Compiler<'a> {
         };
         let mut locals = self.frames.pop().expect("the function's own frame").locals;
         if let Some((module, key, _)) = importing {
-            let table_type = shape.table_type.map_or(String::new(), |t| format!(" (type {t})"));
-            return Ok(format!("(func {name} (import \"{module}\" \"{key}\"){table_type} {}{})", head.join(" "), self.types.result(ret)));
+            let table_type = shape.table_type.map_or(String::new(), |t| cat!(" (type ", t, ")"));
+            return Ok(cat!("(func ", name, " (import \"", module, "\" \"", key, "\")", table_type, " ", head.join(" "), self.types.result(ret), ")"));
         }
         let mut cast = String::new();
         if let (Some(_), Some(class)) = (&shape.this_in, &shape.class) {
-            cast = format!("(local.set $this (ref.cast (ref ${}) (local.get $this.in)))", class.name);
-            locals.insert(0, format!("(local $this (ref ${}))", class.name));
+            cast = cat!("(local.set $this (ref.cast (ref $", class.name, ") (local.get $this.in)))");
+            locals.insert(0, cat!("(local $this (ref $", class.name, "))"));
         }
-        let mut export = shape.exported.or(self.export_all.then_some(&name[1..])).map_or(String::new(), |e| format!(" (export \"{e}\")"));
+        let mut export = shape.exported.or(self.export_all.then_some(&name[1..])).map_or(String::new(), |e| cat!(" (export \"", e, "\")"));
         if let Some(cross) = &shape.cross {
-            export += &format!(" (export \"{cross}\")");
+            export += &cat!(" (export \"", cross, "\")");
         }
-        let table_type = shape.table_type.map_or(String::new(), |t| format!(" (type {t})"));
+        let table_type = shape.table_type.map_or(String::new(), |t| cat!(" (type ", t, ")"));
         Ok(format!(
             "(func {name}{export}{table_type} {}{}\n  {}\n  {cast}{start}\n{code}\n  {})",
             head.join(" "),
@@ -552,7 +553,7 @@ impl<'a> Compiler<'a> {
                 out.push(format!("  (type $fn.{n}.t (func (param (ref null $clo.{n})) {params}{result}))"));
                 out.push(format!("  (type $clo.{n} (sub (struct (field $f (ref $fn.{n}.t)))))"));
             }
-            if self.types.bare.contains(&n) && crate::module::stands_alone(&format!("{params}{result}")) {
+            if self.types.bare.contains(&n) && crate::module::stands_alone(&cat!(params, result)) {
                 alone.push(format!("(type $bare.{n} (func {params}{result}))\n"));
             } else if self.types.bare.contains(&n) {
                 out.push(format!("  (type $bare.{n} (func {params}{result}))"));

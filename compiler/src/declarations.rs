@@ -28,7 +28,7 @@ impl<'a> Compiler<'a> {
                 && m.value.body.is_some()
             {
                 let own = self.src.text_of(m.key.span());
-                let whole: Rc<str> = if m.r#static { format!("{name}::{own}") } else { format!("{name}.{own}") }.into();
+                let whole: Rc<str> = if m.r#static { cat!(name, "::", own) } else { cat!(name, ".", own) }.into();
                 self.methods_of.insert(whole.clone(), (!m.r#static).then_some(id));
                 self.templates.insert(whole, crate::generics::Template::Function(&m.value));
             }
@@ -69,8 +69,9 @@ impl<'a> Compiler<'a> {
 
     pub fn declare_all(&mut self) -> Res<()> {
         self.declare_constants()?;
+        let mut by_decl = ClassesByDecl::default();
         for program in self.programs() {
-            self.declare_file(program)?;
+            self.declare_file(program, &mut by_decl)?;
         }
         for f in 0..self.functions.len() {
             if self.functions[f].generic {
@@ -100,7 +101,7 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    fn declare_file(&mut self, program: &'a Program<'a>) -> Res<()> {
+    fn declare_file(&mut self, program: &'a Program<'a>, by_decl: &mut ClassesByDecl) -> Res<()> {
         const TOP: &str = "at the top: classes, interfaces, functions, enums, `let name: type = value`, `const name = number`, import { a } and export { a }";
         if let Some(d) = program.directives.first() {
             return self.fail(d.span, TOP);
@@ -110,11 +111,9 @@ impl<'a> Compiler<'a> {
         for s in &program.body {
             match top(s) {
                 Top::Class { decl, .. } => {
-                    for class in 0..self.classes.len() {
-                        if std::ptr::eq(self.classes[class].decl, decl) {
-                            self.env = self.classes[class].env.clone();
-                            self.declare_class(class)?;
-                        }
+                    for class in by_decl.of(&self.classes, decl) {
+                        self.env = self.classes[class].env.clone();
+                        self.declare_class(class)?;
                     }
                     self.env = Env::default();
                 }
@@ -288,7 +287,7 @@ impl<'a> Compiler<'a> {
 
     /// The name `C::x` of a static member.
     fn static_member(&self, class: ClassId, name: &str) -> Rc<str> {
-        format!("{}::{name}", self.classes[class].me.name).into()
+        cat!(self.classes[class].me.name, "::", name).into()
     }
 
     fn declare_field(&mut self, class: ClassId, p: &'a PropertyDefinition<'a>) -> Res<()> {
@@ -387,8 +386,8 @@ impl<'a> Compiler<'a> {
                 }
                 let written = name;
                 match m.kind {
-                    MethodDefinitionKind::Get => name = self.arena.alloc_str(&format!("get:{name}")),
-                    MethodDefinitionKind::Set => name = self.arena.alloc_str(&format!("set:{name}")),
+                    MethodDefinitionKind::Get => name = self.arena.alloc_str(&cat!("get:", name)),
+                    MethodDefinitionKind::Set => name = self.arena.alloc_str(&cat!("set:", name)),
                     _ => {}
                 }
                 if name != written && f.params.items.iter().any(|p| p.initializer.is_some()) {
@@ -547,7 +546,7 @@ impl<'a> Compiler<'a> {
             }
             let (name, generic) = (self.src.text_of(m.key.span()), m.value.type_parameters.is_some());
             // a generic method above is looked for by its name among the templates: none when there is none
-            let generic_above = |b: ClassId| !self.methods_of.is_empty() && self.methods_of.contains_key(format!("{}.{name}", self.classes[b].me.name).as_str());
+            let generic_above = |b: ClassId| !self.methods_of.is_empty() && self.methods_of.contains_key(cat!(self.classes[b].me.name, ".", name).as_str());
             let other = self.bases(class).skip(1).find(|&b| generic_above(b) || (generic && self.own_method(b, name).is_some()));
             if let Some(b) = other {
                 return self.fail(m.span, format!("{}.{name}: {} has a method of that name, and one with type parameters is not overridden: another name", self.classes[class].me.name, self.classes[b].me.name));
@@ -558,7 +557,10 @@ impl<'a> Compiler<'a> {
 
     /// The generic method [name] of [class] or a base, by its name among the templates.
     pub fn generic_method(&self, class: ClassId, name: &str) -> Option<Rc<str>> {
-        self.bases(class).find_map(|c| self.methods_of.get_key_value(format!("{}.{name}", self.classes[c].me.name).as_str())).map(|(n, _)| n.clone())
+        if self.methods_of.is_empty() {
+            return None;
+        }
+        self.bases(class).find_map(|c| self.methods_of.get_key_value(cat!(self.classes[c].me.name, ".", name).as_str())).map(|(n, _)| n.clone())
     }
 
     fn link_method(&mut self, class: ClassId, index: usize) -> Res<()> {
@@ -645,5 +647,25 @@ impl<'a> Compiler<'a> {
         c.slots = slots;
         c.table = table;
         c.constructor_owner = if c.constructor.is_some() { Some(class) } else { owner };
+    }
+}
+
+/// The classes of each declaration (a generic has one for each copy), in their order: found once, not by going over every class for
+/// each declaration.
+#[derive(Default)]
+struct ClassesByDecl {
+    of: crate::fx::HashMap<usize, Vec<ClassId>>,
+    /// The classes looked at so far: those made after are added when asked.
+    seen: usize,
+}
+
+impl ClassesByDecl {
+    /// The classes there are now whose declaration is [decl].
+    fn of(&mut self, classes: &[crate::compiler::Class], decl: &oxc_ast::ast::Class) -> Vec<ClassId> {
+        for (id, c) in classes.iter().enumerate().skip(self.seen) {
+            self.of.entry(std::ptr::from_ref(c.decl) as usize).or_default().push(id);
+        }
+        self.seen = classes.len();
+        self.of.get(&(std::ptr::from_ref(decl) as usize)).cloned().unwrap_or_default()
     }
 }
