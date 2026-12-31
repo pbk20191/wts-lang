@@ -1,26 +1,35 @@
 # WebAssembly TypeScript for VS Code
 
-Registers `.wts`, colours it with the TypeScript grammar that VS Code has built in (`source.ts`, included by `syntaxes/wts.tmLanguage.json`), and
-starts `wtsc lsp`: what the compiler refuses is shown as one types. Hover, go to
-definition, references (in the open files and what they import), completion, the outline of a file.
+The files `.wts` of [WebAssembly TypeScript](https://github.com/pbk20191/wts-lang): their colours, what the compiler refuses, as it is typed, hover, go
+to definition, references (in the open files and what they import), completion, the outline of a file.
+
+**Nothing else is needed to edit.** The language server is in the extension, as a Wasm module, and runs on a machine and in VS Code for the Web
+(vscode.dev, github.dev). Where the compiler `wtsc` is on the PATH, or `wts.wtsc` names it, its own server (`wtsc lsp`) answers instead: faster in a
+large program, and of the version that builds it. To build, `wtsc` is needed: the [releases](https://github.com/pbk20191/wts-lang/releases) have it.
+
+- **To install:** in the view Extensions, the menu `...`, **Install from VSIX**; or `code --install-extension wts-vscode-<version>.vsix`.
+- **`wts.wtsc`:** the compiler, a path or a name of the PATH.
+- **`wts.arguments`:** arguments of a build that the server passes on, such as `["--import", "name/=${workspaceFolder}/lib"]`.
+- **What the server says of itself** is in the view Output, `WebAssembly TypeScript`: which one answers, and why one did not start.
+
+There is no rename: a file that nothing open leads to would be missed.
+
+## How it is made
 
 No `npm install`: `client.js` speaks the few messages of the server itself, so `vscode-languageclient` is not needed. `extension.js` is
-the extension on a machine (it starts `wtsc lsp`); `web.js` the one of VS Code for the Web (vscode.dev, github.dev), whose server is that of
-`../../compiler-wasm` in a web worker (`worker.js`): the same answers, with no program to install. The workspace's `.wts` files are read with
-`workspace.fs` and given to it, also in a repository opened on github.dev; a file it looks for and was not given is read when it asks.
+the extension on a machine: it starts `wtsc lsp`, or where there is none the server of `compiler-wasm` in a worker of Node (`worker-node.js`).
+`web.js` is the one of VS Code for the Web, which has that server in a web worker. Both reach it by `wasm.js`: the workspace's `.wts` files are read
+with `workspace.fs` and given to it, also in a repository opened on github.dev; a file it looks for and was not given is read when it asks.
+The colours are the TypeScript grammar that VS Code has built in (`source.ts`, included by `syntaxes/wts.tmLanguage.json`).
 
-For the web the extension is written to `dist/` (one file of the extension, one of the worker, the Wasm module):
+The Wasm module, its worker and the extension of the web are written to `dist/`:
 
     cargo build --profile small --target wasm32-unknown-unknown --manifest-path ../../compiler-wasm/Cargo.toml
     node pack-web.mjs
 
-and tried with `npx @vscode/test-web --extensionDevelopmentPath=. <folder>` (a package of Microsoft, not installed here). CI does that
-with each change: `../../test/tools/vscode-web.js` in VS Code for the Web, in Chromium. `../../test/vscode.test.mjs`
-runs both extensions in a VS Code made of the parts of the API they use, the worker in a context of its own.
+Then open this folder in VS Code and press F5 (an Extension Development Host). Without `dist/` the extension on a machine needs `wtsc`.
+`release/pack-extension.mjs` of the repository makes the `.vsix`.
 
-To try it: open this folder in VS Code and press F5 (an Extension Development Host), or link the folder into `~/.vscode/extensions/wts`.
-Set `wts.wtsc` to the compiler if `wtsc` is not on the PATH: the one of a release, or `${workspaceFolder}/compiler/target/release/wtsc`.
-
-Not there: a packaged `.vsix` (that needs `vsce`, a package), rename (a file that nothing open leads to would be missed). The extension of a machine
-(`extension.js`) is not run in VS Code by a test: the server side is tested by `../../test/lsp.test.mjs` and `../../test/wasm_lsp.test.mjs`, the client by
-`../../test/vscode.test.mjs` against a stand-in for VS Code.
+What tries it: `test/vscode.test.mjs`, both extensions in a VS Code made of the parts of the API they use; and in CI `test/tools/vscode.mjs`, the
+`.vsix` installed in VS Code on Linux, Windows and macOS, with `wtsc` and without; `test/tools/vscode-web.js` in VS Code for the Web, in Chromium
+(`npx @vscode/test-web --extensionDevelopmentPath=. <folder>` opens that one to look at).

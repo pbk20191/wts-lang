@@ -52,4 +52,5 @@ wtsc opt main.wat --preset dev -o main.wasm
 | `LICENSE` | the licence of WebAssembly TypeScript: MIT + No Capture (MITNC-1.1), source-available, not an OSI open source licence |
 | `THIRD-PARTY-NOTICES.txt`, `RUST-STANDARD-LIBRARY.html` | the licences of what others wrote that is in the compiler |
 
-The source, the tests, the extension for VS Code and the playground: <https://github.com/pbk20191/wts-lang>. Faults: its issues.
+The extension for VS Code is a file of its own beside this one in the release, `wts-vscode-….vsix`: **Install from VSIX** in the view Extensions. It
+uses this `wtsc` where it is on the PATH. The source, the tests and the playground: <https://github.com/pbk20191/wts-lang>. Faults: its issues.

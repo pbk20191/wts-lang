@@ -15,7 +15,10 @@ on:
       - compiler/Cargo.toml
       - compiler/Cargo.lock
       - compiler/build.rs
-      - compiler-wasm/Cargo.lock
+      - compiler-wasm/**
+      - editors/vscode/**
+      - test/tools/vscode*
+      - test/fixtures/vscode-web/**
       - lang/std/**
       - examples/hello/**
   workflow_dispatch:
@@ -105,10 +108,63 @@ jobs:
           path: release/out/*
           if-no-files-found: error
           compression-level: 0
+  # the Wasm module of compiler-wasm: in the extension of VS Code (.vsix), and by itself for a page (.zip)
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - run: |
+          rustup toolchain install $RUST --profile minimal --target wasm32-unknown-unknown
+          echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"
+      - run: cargo build --profile small --locked --target wasm32-unknown-unknown --manifest-path compiler-wasm/Cargo.toml
+      - name: pack
+        run: |
+          WASM=compiler-wasm/target/wasm32-unknown-unknown/small/wtsc_wasm.wasm
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund --ignore-scripts @vscode/vsce@4.1.1
+          node release/pack-browser.mjs "$WASM"
+          node release/pack-extension.mjs "$WASM" "$RUNNER_TEMP/tools"
+        env: { WTS_TAG: "${{ github.ref_type == 'tag' && github.ref_name || '' }}" }
+      - run: node release/try-browser.mjs release/out/wtsc-*-browser.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: vscode-extension, path: release/out/*.vsix, if-no-files-found: error, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: browser, path: release/out/*.zip, if-no-files-found: error, compression-level: 0 }
+  # the .vsix installed in VS Code itself, with no wtsc and with that of the archive
+  vscode:
+    needs: [archive, wasm]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, machine: x86_64-linux }
+          - { os: windows-latest, machine: x86_64-windows }
+          - { os: macos-latest, machine: arm64-macos }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ matrix.machine }}", path: got }
+      - uses: actions/download-artifact@v4
+        with: { name: vscode-extension, path: got }
+      - name: VS Code
+        timeout-minutes: 10
+        run: |
+          npm install --prefix tools --no-audit --no-fund --ignore-scripts @vscode/test-electron@4.0.0
+          ${{ runner.os == 'Windows' && '"$SYSTEMROOT/System32/tar.exe"' || 'tar' }} -xf got/wtsc-* -C got
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node test/tools/vscode.mjs got/*.vsix tools got/wtsc-*-${{ matrix.machine }}
   # a tag alone: the release as a draft, marked as a prerelease. To publish it is for a person, on its page
   draft:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: archive
+    needs: [archive, wasm, vscode]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -118,6 +174,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
       - run: |
-          (cd out && sha256sum wtsc-* | tee SHA256SUMS)
+          (cd out && sha256sum * | tee ../SHA256SUMS)
+          mv SHA256SUMS out/
           gh release create "$GITHUB_REF_NAME" out/* --draft --prerelease --verify-tag --title "wtsc ${GITHUB_REF_NAME#v}" --notes-file release/NOTES.md
         env: { GH_TOKEN: "${{ github.token }}" }

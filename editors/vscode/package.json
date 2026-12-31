@@ -3,7 +3,8 @@
   "displayName": "WebAssembly TypeScript",
   "description": "The .wts files of WebAssembly TypeScript: the colours of TypeScript, and what the compiler wtsc refuses, as it is opened and saved",
   "version": "0.1.0",
-  "private": true,
+  "publisher": "wts-lang",
+  "repository": { "type": "git", "url": "https://github.com/pbk20191/wts-lang.git", "directory": "editors/vscode" },
   "license": "SEE LICENSE IN ../../LICENSE",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages"],
@@ -27,7 +28,7 @@
     "configuration": {
       "title": "WebAssembly TypeScript",
       "properties": {
-        "wts.wtsc": { "type": "string", "default": "wtsc", "description": "The compiler wtsc: a path, or a name of the PATH. ${workspaceFolder} is filled in." },
+        "wts.wtsc": { "type": "string", "default": "wtsc", "description": "The compiler wtsc, whose language server answers: a path, or a name of the PATH. ${workspaceFolder} is filled in. With wtsc, and none on the PATH, the server that comes with the extension answers." },
         "wts.arguments": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Arguments of a build that the server passes on, e.g. [\"--import\", \"name/=${workspaceFolder}/lib\"]." }
       }
     }

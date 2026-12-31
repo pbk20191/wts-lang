@@ -1,5 +1,5 @@
-// The web worker of VS Code for the Web that holds the language server (compiler-wasm, WtsServer of server.mjs, which pack-web.mjs
-// puts before this file in dist/worker.js). web.js sends { type: 'start', wasm }, the files as { type: 'file', path, bytes } and
+// The worker of the extension that holds the language server (compiler-wasm, WtsServer of server.mjs, which pack-web.mjs
+// puts before this file in dist/worker.js). wasm.js sends { type: 'start', wasm }, the files as { type: 'file', path, bytes } and
 // { type: 'gone', path }, and each message of the editor as { type: 'lsp', message }; what the server sends comes back as
 // { type: 'lsp', messages }, and the files it missed as { type: 'missing', paths }, answered by the files and { type: 'again' }.
 // The playground (../../playground) asks for { type: 'build', id, entries, imports } and gets { type: 'built', id, ok, wat, bytes, error }.

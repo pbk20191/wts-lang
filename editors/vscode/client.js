@@ -3,14 +3,16 @@
 // Written by hand, with no package: the server answers few questions, so the client is the few messages below and not
 // vscode-languageclient. Nothing here needs Node.
 //
-// client(vscode, way) -> { activate(context), deactivate() }; [way] says how the server is reached:
+// client(vscode, pick) -> { activate(context), deactivate() }; pick(settings, log) is asked at each start and gives the way to the server:
+//   name: what activate(..).server says, for a test
 //   connect(received, log, { settings, fill, folder }, gone) -> { send(message), stop() }: starts it; [received] takes each of its
 //     messages, [log] what it writes besides, [gone] is called when it stopped by itself
 //   accept(document): whether the server is told of it
 //   toServer(uri) / fromServer(text): a uri of VS Code as the server names it, and back
 //   folder(): the path of the first folder of the workspace, as the server knows it (`${workspaceFolder}` of the settings)
 
-exports.client = (vscode, way) => {
+exports.client = (vscode, pick) => {
+  let way;
   let server;
   let shown;
   let output;
@@ -66,6 +68,7 @@ exports.client = (vscode, way) => {
 
   function start() {
     const settings = vscode.workspace.getConfiguration('wts');
+    way = pick(settings, (text) => output.append(text));
     const folder = way.folder();
     const fill = (text) => text.replaceAll('${workspaceFolder}', folder);
     const args = (settings.get('arguments') ?? []).map(fill);
@@ -107,6 +110,7 @@ exports.client = (vscode, way) => {
         vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('wts')) restart(); }),
         vscode.commands.registerCommand('wts.restart', restart),
       );
+      return { get server() { return way.name; } };
     },
     deactivate: stop,
   };

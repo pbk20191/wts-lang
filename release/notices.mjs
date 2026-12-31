@@ -72,8 +72,8 @@ wts-lang itself has the licence in the file LICENSE. The programs made of it hol
 Each crate is listed with its licence as its authors write it (SPDX), the programs it is in, and the numbers of its texts, which
 follow the list. Written by release/notices.mjs from the crates of the two Cargo.lock: not by hand.
 
-The standard library of Rust is in both. Its notices are the file RUST-STANDARD-LIBRARY.html beside the compiler that is handed
-out (share/doc/rust/COPYRIGHT-library.html of the toolchain).
+The standard library of Rust is in both. Its notices are the file RUST-STANDARD-LIBRARY.html of each archive that is handed out
+(share/doc/rust/COPYRIGHT-library.html of the toolchain).
 
 ${rows.join('\n')}
 ${found.map((t, i) => `${RULE}\nText ${i + 1}\n${RULE}\n\n${t}\n`).join('\n')}`;

@@ -39,7 +39,8 @@ values, spread, a hidden conversion of a number. The list is in [docs/language.m
 **From a release.** The [releases](https://github.com/pbk20191/wts-lang/releases) have an archive for each of Linux (x64), Windows (x64) and macOS (Apple
 silicon): the compiler, the standard library beside it, a first program and the docs. Unpack it, put its folder on the PATH, and get `wasm-opt` of
 [Binaryen](https://github.com/WebAssembly/binaryen) 134, which makes the binary of the text that `wtsc` writes; its README goes on from there
-([release/README.md](release/README.md)). Rust is not needed.
+([release/README.md](release/README.md)). Rust is not needed. Beside them are the extension for VS Code (`.vsix`), which has the language server in it, and the
+compiler as a Wasm module for a page.
 
 ```sh
 wtsc --version
@@ -90,7 +91,7 @@ as JSON beside the module (docs/language.md, section 22).
 | `docs/simd.md`, `docs/builtins.md` | SIMD; atomics, `i31`, hints |
 | `examples/hello/` | a first program and a runner for Node |
 | `release/` | what is handed out: the archives, how they are tried, the notices of others ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)) |
-| `editors/vscode/` | `.wts` in VS Code: colours, errors as one types, hover, definition, references, completion |
+| `editors/vscode/` | `.wts` in VS Code, with `wtsc` or without: colours, errors as one types, hover, definition, references, completion |
 | `test/` | the tests; one file: `node --test test/lang.test.mjs`; in a browser: `node test/tools/browser.mjs firefox`; in Bun: `bun test ./test/lang.test.mjs`; all of it on a Mac, with a report: `bash test/tools/mac.sh` |
 
 ## State

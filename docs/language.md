@@ -724,7 +724,7 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   gives the hints of the file with the same build: a hover or a definition after a change is answered at once (a program of 37,352 lines:
   0.18–0.25 s before, now under 1 ms), and the types are kept of the file that is asked about alone (completion 0.16 s → 0.14 s). Where the
   worker stops, that run is a process of its own as before. A client for VS Code:
-  `editors/vscode`. `wtsc hints <a.wts>` prints the same facts as JSON.
+  `editors/vscode`, which has the server of the browser (below) in it for a machine without `wtsc`. `wtsc hints <a.wts>` prints the same facts as JSON.
 - **The language server of the browser**, `compiler-wasm/`: the same server (`compiler/src/lsp_core.rs`) and the same builds
   (`worker.rs`) in a Wasm module of 3.5 MB (0.7 MB with brotli), for VS Code for the Web, github.dev or an editor on a page. It has no disk: the
   one who holds it gives it the files (`server.mjs`, `file(path, text)`; std is in the module, at `/std`), and a file that a build looked for and

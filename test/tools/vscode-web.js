@@ -4,7 +4,8 @@
 //   cp test/tools/vscode-web.js editors/vscode/dist/test.js      (tests are served from the folder of the extension)
 //   vscode-test-web --browser=chromium --headless --quality=stable --extensionDevelopmentPath=editors/vscode \
 //     --extensionTestsPath=editors/vscode/dist/test.js test/fixtures/vscode-web
-// It runs in VS Code's host of extensions of the web: `vscode` is all it may ask for.
+// It runs in VS Code's host of extensions of the web: `vscode` is all it may ask for. vscode.mjs runs it in VS Code on a machine too, with the
+// extension installed from its .vsix; env WTS_SERVER says there which server has to answer.
 const vscode = require('vscode');
 
 exports.run = async () => {
@@ -19,6 +20,9 @@ exports.run = async () => {
   const wrong = await until('what is wrong in b.wts (opened a.wts imports it)', () => vscode.languages.getDiagnostics(uri('b.wts')).find((d) => /1\.5 is no i32/.test(d.message)));
   console.log(`  ✔ b.wts: ${wrong.message} (line ${wrong.range.start.line + 1})`);
   if (vscode.languages.getDiagnostics(uri('a.wts')).length) throw new Error('a.wts has refusals: c.wts was not given to the server');
+  const { server } = vscode.extensions.getExtension('wts-lang.wts').exports, wanted = globalThis.process?.env?.WTS_SERVER ?? 'wasm';
+  if (server !== wanted) throw new Error(`the server is ${server}, not ${wanted}`);
+  console.log(`  ✔ the server: ${server}`);
   const hovers = await until('hover', async () => { const all = await vscode.commands.executeCommand('vscode.executeHoverProvider', document.uri, new vscode.Position(2, 36)); return all?.length && all; });
   const said = hovers.flatMap((h) => h.contents.map((c) => c.value ?? c)).join('\n');
   if (!/function h\(x: i32\): f64/.test(said)) throw new Error(`hover: ${said}`);
