@@ -30,7 +30,18 @@ lang('private and protected: a member is named where its class says it may be', 
     '@open class A extends VObject { protected static n: i32 = 1; }\nexport function f(): i32 { return A.n; }',
     '@open class A extends VObject { protected x: i32 = 0; }\n@open class B extends A { g(a: A): i32 { return a.x; } }\nexport function f(b: B): i32 { return b.g(b); }',
   ], /is protected/);
+  each('made_no', [
+    '@open class A extends VObject { private constructor() { super(); } }\nexport function f(): i32 { const a = new A(); return 1; }',
+    '@open class A extends VObject { protected constructor() { super(); } }\nexport function f(): i32 { const a = new A(); return 1; }',
+  ], /the constructor of A is (private|protected)/);
+  each('below_no', [
+    '@open class A extends VObject { @open private m(): i32 { return 1; } }\nclass B extends A { override m(): i32 { return 2; } }\nexport function f(): i32 { return 1; }',
+    '@open class A extends VObject { @open m(): i32 { return 1; } }\nclass B extends A { protected override m(): i32 { return 2; } }\nexport function f(): i32 { return 1; }',
+    '@open class A extends VObject { private constructor() { super(); } }\nclass B extends A {}\nexport function f(): i32 { return 1; }',
+  ], /m is private in A|m is public in A|the constructor of A is private: no class extends it/);
   taken('access_yes', [
+    '@open class A extends VObject { private constructor() { super(); } static make(): A { return new A(); } }\nexport function f(): i32 { const a = A.make(); return 1; }',
+    '@open class A extends VObject { @open protected m(): i32 { return 1; } }\nclass B extends A { override m(): i32 { return 2; } }\nexport function f(): i32 { return new B().m(); }',
     '@open class A extends VObject { private x: i32 = 1; get(): i32 { return this.x; } same(o: A): i32 { return o.x; } }\nexport function f(a: A): i32 { return a.get() + a.same(a); }',
     '@open class A extends VObject { protected x: i32 = 1; }\n@open class B extends A { g(): i32 { return this.x; } h(o: B): i32 { return o.x; } }\nexport function f(b: B): i32 { return b.g() + b.h(b); }',
     '@open class A extends VObject { private static n: i32 = 1; static get(): i32 { return A.n; } }\nexport function f(): i32 { return A.get(); }',

@@ -535,6 +535,7 @@ fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
     compiler.check_supers()?;
     compiler.mark_shared(&modules.2)?;
     compiler.link_classes()?;
+    compiler.check_access_below()?;
     compiler.linked = true;
     for c in std::mem::take(&mut compiler.constraints) {
         compiler.check_constraint_now(&c)?;

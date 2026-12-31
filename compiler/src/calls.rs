@@ -113,6 +113,7 @@ impl<'a> Compiler<'a> {
         if self.classes[class].decl.r#abstract {
             return self.fail(e.span, format!("{name} is abstract: an object is made of a class that extends it"));
         }
+        self.may_make(class, e.span)?;
         if self.foreign.classes.contains_key(&class) {
             return self.new_foreign(e, class);
         }
@@ -342,15 +343,15 @@ impl<'a> Compiler<'a> {
             Type::Ref(c) | Type::View(c) => Some(c.clone()),
             _ => None,
         };
+        if let Some(c) = &class {
+            self.may_name(c.id, name, false, m.span)?;
+        }
         if let Some(base) = class.as_ref().and_then(|c| self.generic_method(c.id, name)) {
             return self.call_generic(e, name, &base, &o.code);
         }
         if let Some(feature) = class.as_ref().and_then(|c| self.when_method(c.id, name)) {
             let shown = format!("{}()", self.src.text_of(m.span));
             self.when_guard(feature, &shown, e.span)?;
-        }
-        if let Some(c) = &class {
-            self.may_name(c.id, name, false, m.span)?;
         }
         let method = class.as_ref().and_then(|c| self.method(c.id, name)).cloned();
         let (Some(class), Some(method)) = (class, method) else {
