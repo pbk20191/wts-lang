@@ -1,5 +1,5 @@
-// Builds hello.wts and runs it in Node (24 or later: Wasm GC and the string builtins). Needed: the compiler (env WTSC, or
-// `cargo build --release` in ../../compiler) and Binaryen's wasm-opt, which makes the binary of the text (env WASM_OPT, or on the PATH).
+// Builds hello.wts and runs it in Node (24 or later: Wasm GC and the string builtins). Needed: the compiler (env WTSC, the one of
+// the archive this came in, or `cargo build --release` in ../../compiler) and Binaryen's wasm-opt, which makes the binary of the text (env WASM_OPT, or on the PATH).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -7,8 +7,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const here = import.meta.dirname, exe = process.platform === 'win32' ? '.exe' : '';
-const wtsc = process.env.WTSC ?? resolve(here, `../../compiler/target/release/wtsc${exe}`);
-if (!existsSync(wtsc)) { console.error(`no compiler at ${wtsc}: cargo build --release in wts/compiler, or set WTSC`); process.exit(2); }
+const handedOut = resolve(here, `../../wtsc${exe}`);
+const wtsc = process.env.WTSC ?? (existsSync(handedOut) ? handedOut : resolve(here, `../../compiler/target/release/wtsc${exe}`));
+if (!existsSync(wtsc)) { console.error(`no compiler at ${wtsc}: cargo build --release in compiler/, or set WTSC`); process.exit(2); }
 const wasmOpt = process.env.WASM_OPT ?? 'wasm-opt';
 const out = mkdtempSync(join(tmpdir(), 'wts-hello-'));
 const run = (tool, args) => { const r = spawnSync(tool, args, { encoding: 'utf8' }); if (r.error) throw r.error; if (r.status !== 0) { console.error(r.stderr); process.exit(1); } };

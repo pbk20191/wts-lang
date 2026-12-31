@@ -5,3 +5,4 @@ node_modules/
 mac-report.txt
 .wts-cache/
 editors/vscode/dist/
+release/out/

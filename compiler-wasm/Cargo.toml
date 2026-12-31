@@ -3,7 +3,7 @@
 #   cargo build --profile small --target wasm32-unknown-unknown   (what is handed out: target/wasm32-unknown-unknown/small/wtsc_wasm.wasm)
 [package]
 name = "wtsc-wasm"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 publish = false
 

@@ -1,0 +1,18 @@
+The first release of WebAssembly TypeScript, an alpha: a language with the syntax of TypeScript and the machine of WebAssembly GC, and its
+compiler `wtsc`. The language, the options and what the compiler writes may change with each release.
+
+**To start:** take the archive of your machine, unpack it and read its `README.md`. It needs `wasm-opt` of
+[Binaryen](https://github.com/WebAssembly/binaryen/releases/tag/version_134.a) 134; Node 24 or later runs the first program.
+
+| Machine | Archive |
+| --- | --- |
+| Linux, x64 (glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9 ..) | `wtsc-…-x86_64-linux.tar.gz` |
+| Windows, x64 | `wtsc-…-x86_64-windows.zip` |
+| macOS, Apple silicon | `wtsc-…-arm64-macos.tar.gz` |
+
+- **In it:** the compiler with its language server, the standard library, a first program and the docs.
+- **Not in it:** the extension for VS Code (the folder `editors/vscode` of the source) and Binaryen.
+- **Not signed:** on macOS, `xattr -dr com.apple.quarantine .` in the unpacked folder; on Windows, SmartScreen may ask.
+- **Known limits:** [README, State](https://github.com/pbk20191/wts-lang#state) and section 24 of `docs/language.md`.
+
+`SHA256SUMS` has the hash of each archive. The licence is MIT + No Capture (MITNC-1.1): source-available, not an OSI open source licence.

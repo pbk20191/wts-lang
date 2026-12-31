@@ -2,7 +2,7 @@
   "name": "wts",
   "displayName": "WebAssembly TypeScript",
   "description": "The .wts files of WebAssembly TypeScript: the colours of TypeScript, and what the compiler wtsc refuses, as it is opened and saved",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "license": "SEE LICENSE IN ../../LICENSE",
   "engines": { "vscode": "^1.90.0" },

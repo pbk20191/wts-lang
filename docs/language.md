@@ -5,7 +5,7 @@ The syntax of TypeScript, the machine of WebAssembly. `wtsc` translates sources 
 **What the source says is what is in the Wasm.** A class is a struct type, a call is a `call`, a field is a `struct.get`. There is no
 runtime, no hidden box, copy or conversion. What has no such plain form is refused, with `file:line:column` and what to write instead.
 
-Version 0: nothing is fixed before a first release. Every example here is compiled by `test/spec.test.mjs`: a comment `// f(1) → 2` is
+Version 0: nothing is fixed yet, and a release of it is an alpha. Every example here is compiled by `test/spec.test.mjs`: a comment `// f(1) → 2` is
 what it gives when it runs, and in a list of refusals the comment is a part of what the compiler says. The module itself, for who links
 modules or writes WAT beside them: [module.md](module.md).
 
@@ -549,7 +549,7 @@ wasm-opt a.wat $(wtsc binaryen-flags) -O2 -o a.wasm  the binary: Binaryen
 wtsc opt a.wat --preset dev -o a.wasm                the same through the cache: features and -O1, or --preset release
 ```
 
-`wtsc` with no argument lists every command and option.
+`wtsc --help` lists every command and option; `wtsc --version` says which compiler it is.
 
 ### Smaller
 
@@ -726,7 +726,7 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   worker stops, that run is a process of its own as before. A client for VS Code:
   `editors/vscode`. `wtsc hints <a.wts>` prints the same facts as JSON.
 - **The language server of the browser**, `compiler-wasm/`: the same server (`compiler/src/lsp_core.rs`) and the same builds
-  (`worker.rs`) in a Wasm module of 2.5 MB (0.6 MB with brotli), for VS Code for the Web, github.dev or an editor on a page. It has no disk: the
+  (`worker.rs`) in a Wasm module of 3.5 MB (0.7 MB with brotli), for VS Code for the Web, github.dev or an editor on a page. It has no disk: the
   one who holds it gives it the files (`server.mjs`, `file(path, text)`; std is in the module, at `/std`), and a file that a build looked for and
   was not given is asked for (`missing()`). Messages of the editor go in as JSON and those to send come out; a run that waits for the moment
   after the last key is made by `tick()`. A fault of the compiler stops the instance, which the one who holds it makes again.
@@ -776,8 +776,8 @@ the source map and the stack of an error that comes from the small module fit bo
 
 ## 24. Limits
 
-- A module is translated whole each time (0.5 s for 126 files of 39,000 lines on the PC of 2026-12-31). No cache for a file is there yet, and the
-  language is kept fit for one: **what a file means is settled by it and by what it imports**, never by the rest of the program. That is why `@open`,
+- A module is translated whole each time that one of its files changed (0.17 s for 37,000 lines; section 22, "The cache of builds"); a build by modules
+  translates the folder that changed. No cache for a file is there, and the language is kept fit for one: **what a file means is settled by it and by what it imports**, never by the rest of the program. That is why `@open`,
   `@distinct` and `Closure<..>` are written and not found. A new rule of the language has to keep to it.
 - The optimiser may take traps away where it is told `--traps-never-happen`.
 - `bind-rust` and `link-rust` are tied to one version of rustc and are the least settled part.
