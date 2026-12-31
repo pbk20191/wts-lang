@@ -21,11 +21,34 @@ const state = (text) => { $('state').textContent = text; };
 // Monaco's own workers come from another origin: each is a script made here that loads it
 self.MonacoEnvironment = { getWorkerUrl: () => URL.createObjectURL(new Blob([`self.MonacoEnvironment = { baseUrl: '${MONACO}/' }; importScripts('${MONACO}/vs/base/worker/workerMain.js');`], { type: 'text/javascript' })) };
 self.require.config({ paths: { vs: `${MONACO}/vs` } });
-const typescript = await new Promise((done, failed) => self.require(['vs/editor/editor.main', 'vs/basic-languages/typescript/typescript'], (_, ts) => done(ts), failed));
+await new Promise((done, failed) => self.require(['vs/editor/editor.main'], done, failed));
 const monaco = self.monaco;
 monaco.languages.register({ id: 'wts', extensions: ['.wts'] });
-monaco.languages.setMonarchTokensProvider('wts', typescript.language);
-monaco.languages.setLanguageConfiguration('wts', typescript.conf);
+// the colours of TypeScript, written here: Monaco's own grammar of TypeScript cannot be loaded for another language
+monaco.languages.setMonarchTokensProvider('wts', {
+  keywords: ['abstract', 'as', 'break', 'case', 'catch', 'class', 'const', 'continue', 'declare', 'default', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'from', 'function', 'get', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'module', 'new', 'null', 'of', 'override', 'private', 'protected', 'public', 'readonly', 'return', 'set', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'type', 'typeof', 'undefined', 'var', 'void', 'while'],
+  types: ['i32', 'i64', 'f32', 'f64', 'bool', 'string', 'unknown', 'never', 'v128', 'u8', 'u16', 'u32', 'i8', 'i16'],
+  tokenizer: {
+    root: [
+      [/@[a-zA-Z_]\w*/, 'annotation'],
+      [/[a-zA-Z_$][\w$]*/, { cases: { '@keywords': 'keyword', '@types': 'type', '@default': 'identifier' } }],
+      [/\/\*/, 'comment', '@comment'],
+      [/\/\/.*$/, 'comment'],
+      [/\d+(\.\d+)?([eE][-+]?\d+)?/, 'number'],
+      [/"([^"\\]|\\.)*"/, 'string'],
+      [/'([^'\\]|\\.)*'/, 'string'],
+      [/`/, 'string', '@template'],
+    ],
+    comment: [[/\*\//, 'comment', '@pop'], [/./, 'comment']],
+    template: [[/\$\{/, 'delimiter', '@code'], [/`/, 'string', '@pop'], [/./, 'string']],
+    code: [[/\}/, 'delimiter', '@pop'], { include: 'root' }],
+  },
+});
+monaco.languages.setLanguageConfiguration('wts', {
+  comments: { lineComment: '//', blockComment: ['/*', '*/'] },
+  brackets: [['{', '}'], ['[', ']'], ['(', ')']],
+  autoClosingPairs: [{ open: '{', close: '}' }, { open: '[', close: ']' }, { open: '(', close: ')' }, { open: '"', close: '"' }, { open: "'", close: "'" }, { open: '`', close: '`' }],
+});
 
 // the server
 const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });

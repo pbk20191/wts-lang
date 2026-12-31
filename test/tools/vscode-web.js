@@ -1,8 +1,9 @@
 // The extension in VS Code for the Web itself (@vscode/test-web: VS Code's build for the browser, in Chromium), its server of
 // compiler-wasm in a web worker; the folder ../fixtures/vscode-web is the workspace. CI runs it (Linux):
 //   node editors/vscode/pack-web.mjs
+//   cp test/tools/vscode-web.js editors/vscode/dist/test.js      (tests are served from the folder of the extension)
 //   vscode-test-web --browser=chromium --headless --quality=stable --extensionDevelopmentPath=editors/vscode \
-//     --extensionTestsPath=test/tools/vscode-web.js test/fixtures/vscode-web
+//     --extensionTestsPath=editors/vscode/dist/test.js test/fixtures/vscode-web
 // It runs in VS Code's host of extensions of the web: `vscode` is all it may ask for.
 const vscode = require('vscode');
 

@@ -80,17 +80,32 @@ jobs:
         run: |
           firefox --version
           node --no-warnings test/tools/browser.mjs firefox
-      # the playground in a browser of each engine, and the extension in VS Code for the Web itself (Chromium of Playwright)
+  # the playground in a browser of each engine, and the extension in VS Code for the Web itself (Chromium of Playwright): a job of its
+  # own, which needs no more than the compiler of the browser
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: compiler-wasm }
+      - run: cargo +1.100.1 build --profile small --target wasm32-unknown-unknown --manifest-path compiler-wasm/Cargo.toml
       - name: playground
-        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        timeout-minutes: 6
         run: |
           node test/tools/playground.mjs firefox
           node test/tools/playground.mjs chrome
       - name: VS Code for the Web
-        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
         run: |
           node editors/vscode/pack-web.mjs
+          # its tests are served from the folder of the extension
+          cp test/tools/vscode-web.js editors/vscode/dist/test.js
           mkdir -p "$RUNNER_TEMP/test-web" && cd "$RUNNER_TEMP/test-web"
           npm install --no-save --no-audit --no-fund @vscode/test-web@0.0.81
           npx playwright install --with-deps chromium
-          npx vscode-test-web --browser=chromium --headless --quality=stable --extensionDevelopmentPath="$GITHUB_WORKSPACE/editors/vscode" --extensionTestsPath="$GITHUB_WORKSPACE/test/tools/vscode-web.js" "$GITHUB_WORKSPACE/test/fixtures/vscode-web"
+          timeout 420 npx vscode-test-web --browser=chromium --headless --quality=stable --extensionDevelopmentPath="$GITHUB_WORKSPACE/editors/vscode" --extensionTestsPath="$GITHUB_WORKSPACE/editors/vscode/dist/test.js" "$GITHUB_WORKSPACE/test/fixtures/vscode-web"
