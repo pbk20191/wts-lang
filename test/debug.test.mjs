@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { Session } from 'node:inspector';
 import { BIN, G, OUT, SUBSET_EXT, lang, opt } from './helpers.mjs';
 
 /** The places of a source map: [byte of the module, line, column], the last two from 0. */
@@ -21,21 +21,31 @@ function places(map) {
   });
 }
 
-/** Another thread that holds this one at [byte] of the module, and what it saw there. */
-const DEBUGGER = `const { parentPort, workerData } = require('node:worker_threads'); const { Session } = require('node:inspector');
-const alive = setInterval(() => {}, 1000), s = new Session(); s.connectToMainThread();
-const post = (m, p) => new Promise((done, failed) => s.post(m, p, (e, v) => e ? failed(e) : done(v)));
-const fields = async (id) => (await post('Runtime.getProperties', { objectId: id, ownProperties: true })).result;
-s.on('Debugger.scriptParsed', async ({ params: p }) => { if (!p.url.startsWith('wasm:') || !p.sourceMapURL) return;
-  await post('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, lineNumber: 0, columnNumber: workerData } }); parentPort.postMessage('set'); });
-s.on('Debugger.paused', async ({ params: p }) => { const { functionName, scopeChain } = p.callFrames[0], out = {};
-  for (const v of await fields(scopeChain.find((c) => c.type === 'local').object.objectId)) {
-    const value = (await fields(v.value.objectId)).find((f) => f.name === 'value').value;
-    out[v.name] = value.objectId ? (await fields(value.objectId)).map((f) => f.name) : value.value; }
-  parentPort.postMessage({ functionName, out }); await post('Debugger.resume'); await post('Debugger.disable'); s.disconnect(); clearInterval(alive); });
-post('Debugger.enable').then(() => parentPort.postMessage('ready'));`;
+/** A debugger in this thread: it holds the module at [byte] and says what it saw there. The session is of this thread
+ *  (Session.connect), so its answers and events come at once, inside the pause too; a session of another thread
+ *  (connectToMainThread in a Worker) can bring Node down when that thread ends while this one is still paused (an abort in
+ *  node::inspector::MainThreadInterface::Post, about one run in twelve on a busy machine). */
+function debuggerAt(byte) {
+  const s = new Session();
+  s.connect();
+  const post = (method, params) => { let out, error; s.post(method, params, (e, v) => { error = e; out = v; }); if (error) throw error; return out; };
+  const fields = (id) => post('Runtime.getProperties', { objectId: id, ownProperties: true }).result;
+  const seen = [];
+  s.on('Debugger.scriptParsed', ({ params: p }) => { if (p.url.startsWith('wasm:') && p.sourceMapURL) post('Debugger.setBreakpoint', { location: { scriptId: p.scriptId, lineNumber: 0, columnNumber: byte } }); });
+  s.on('Debugger.paused', ({ params: p }) => {
+    const { functionName, scopeChain } = p.callFrames[0], out = {};
+    for (const v of fields(scopeChain.find((c) => c.type === 'local').object.objectId)) {
+      const value = fields(v.value.objectId).find((f) => f.name === 'value').value;
+      out[v.name] = value.objectId ? fields(value.objectId).map((f) => f.name) : value.value;
+    }
+    seen.push({ functionName, out });
+    post('Debugger.resume');
+  });
+  post('Debugger.enable');
+  return { seen, end: () => { post('Debugger.disable'); s.disconnect(); } };
+}
 
-lang('-g and a source map: a debugger stops at a line of the source, and shows the variables and the fields by their names', async () => {
+lang('-g and a source map: a debugger stops at a line of the source, and shows the variables and the fields by their names', () => {
   const at = (name) => resolve(OUT, name);
   writeFileSync(at(`debug${SUBSET_EXT}`), `class Mote { size: f64 = 1.5; count: i32 = 0; }
 export function run(speed: i32): i32 {
@@ -62,14 +72,10 @@ export function run(speed: i32): i32 {
   assert.match(spawnSync(BIN, ['split-debug', at('small.wasm'), '-o', at('x.wasm'), '--debug', at('y.wasm')], { encoding: 'utf8' }).stderr, /nothing in it is for a debugger/);
   assert.match(spawnSync(BIN, ['join-debug', at('debug.wasm'), at('debug.debug.wasm'), '-o', at('x.wasm')], { encoding: 'utf8' }).stderr, /has a section (name|sourceMappingURL) already/);
   // the debugger is given the whole that was put together
-  const other = new Worker(DEBUGGER, { eval: true, workerData: byte });
-  const next = () => new Promise((done, failed) => { other.once('message', done); other.once('error', failed); });
-  await next();
-  const set = next();
-  const g = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(at('again.wasm')))).exports;
-  assert.equal(await set, 'set');
-  const seen = next();
-  assert.equal(g.run(3), 12);
-  assert.deepEqual(await seen, { functionName: '$run', out: { $speed: 3, $mote: ['$size', '$count'], $total: 6 } });
-  await other.terminate();
+  const looker = debuggerAt(byte);
+  try {
+    const g = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(at('again.wasm')))).exports;
+    assert.equal(g.run(3), 12);
+  } finally { looker.end(); }
+  assert.deepEqual(looker.seen, [{ functionName: '$run', out: { $speed: 3, $mote: ['$size', '$count'], $total: 6 } }]);
 });
