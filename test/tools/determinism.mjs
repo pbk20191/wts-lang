@@ -4,7 +4,7 @@
 // (--codes, --meta, --names) and the source map. Two that differ are named, and it ends with 1.
 //
 // node test/tools/determinism.mjs [folder for what it writes]
-// wtsc: env WTSC, or compiler/target/release/wtsc; wasm-opt: env WASM_OPT, or that of the PATH (wtsc opt finds it so).
+// wtsc: env WTSC, or compiler/target/release/wtsc; wasm-opt: env WASM_OPT, a .toolchain/ as the tests find it, or the PATH.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,6 +13,10 @@ import { resolve } from 'node:path';
 
 const HERE = resolve(import.meta.dirname, '../..'), EXE = process.platform === 'win32' ? '.exe' : '';
 const WTSC = process.env.WTSC ? resolve(process.env.WTSC) : resolve(HERE, `compiler/target/release/wtsc${EXE}`);
+// wasm-opt as the tests find it (helpers.mjs): env WASM_OPT, one in a .toolchain/ here or beside this folder, or that of the PATH
+const toolchain = [resolve(HERE, '.toolchain'), resolve(HERE, '../.toolchain')].find((p) => existsSync(p));
+const binaryen = toolchain && readdirSync(toolchain).filter((n) => n.startsWith('binaryen-version_')).sort().at(-1);
+process.env.WASM_OPT ??= binaryen ? resolve(toolchain, binaryen, `bin/wasm-opt${EXE}`) : 'wasm-opt';
 // the features of the tests (helpers.mjs), where nothing says other
 process.env.WTSC_FEATURES ??= 'exceptions,jsStringImports,multiMemory';
 const OUT = process.argv[2] ? resolve(process.argv[2]) : mkdtempSync(resolve(tmpdir(), 'wts-same-'));
