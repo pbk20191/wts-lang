@@ -21,6 +21,16 @@ pub type Env<'a> = Rc<HashMap<&'a str, Type>>;
 /// A copy whose types need another copy, and so on this many times, has no end (`class A<T> { x: A<A<T>> .. }`).
 const DEEPEST_COPY: usize = 64;
 
+/// `T extends C` of a copy, to be checked.
+pub struct Constraint<'a> {
+    base: Rc<str>,
+    name: &'a str,
+    said: &'a TSType<'a>,
+    ty: Type,
+    env: Env<'a>,
+    at: Span,
+}
+
 #[derive(Clone, Copy)]
 pub enum Template<'a> {
     Class(&'a Class<'a>),
@@ -275,6 +285,38 @@ impl<'a> Compiler<'a> {
         self.copy_for(base, written?.into_iter().map(Some).collect(), at)
     }
 
+    /// `T extends C`: [ty], what T is in a copy, is a C. `number` is every number type, as TypeScript has them all as one; a
+    /// constraint that the subset has no type for is TypeScript's own and says nothing here. A class or an interface is checked
+    /// once the classes are linked.
+    fn check_constraint(&mut self, base: &str, p: &'a TSTypeParameter<'a>, ty: &Type, all: &HashMap<&'a str, Type>, at: Span) -> Res<()> {
+        let Some(said) = p.constraint.as_ref() else { return Ok(()) };
+        let c = Constraint { base: base.into(), name: p.name.name.as_str(), said, ty: ty.clone(), env: Rc::new(all.clone()), at };
+        if self.linked || matches!(said, TSType::TSNumberKeyword(_) | TSType::TSBooleanKeyword(_)) {
+            self.check_constraint_now(&c)
+        } else {
+            self.constraints.push(c);
+            Ok(())
+        }
+    }
+
+    pub fn check_constraint_now(&mut self, c: &Constraint<'a>) -> Res<()> {
+        let holds = match c.said {
+            TSType::TSNumberKeyword(_) => matches!(c.ty, Type::I32 | Type::I64 | Type::F32 | Type::F64),
+            TSType::TSBooleanKeyword(_) => matches!(c.ty, Type::Bool),
+            _ => {
+                let outer = std::mem::replace(&mut self.env, c.env.clone());
+                let said = self.type_of(c.said);
+                self.env = outer;
+                said.map_or(true, |said| self.fits(&said, &c.ty))
+            }
+        };
+        if holds {
+            return Ok(());
+        }
+        let shown = self.types.show(&c.ty);
+        self.fail(c.at, format!("{}: {shown} is given for {}, which extends {}", c.base, c.name, self.src.text_of(c.said.span())))
+    }
+
     /// The same, the types known; None: one that is left out.
     pub fn copy_for(&mut self, base: &str, written: Vec<Option<Type>>, at: Span) -> Res<Instance> {
         let template = self.templates[base];
@@ -309,6 +351,9 @@ impl<'a> Compiler<'a> {
                 (None, Some(t)) => t.clone(),
                 (None, None) => return self.fail(at, format!("{base} takes {} types", parameters.len())),
             };
+            if !matches!(template, Template::Function(_) if self.is_callee(p)) {
+                self.check_constraint(base, p, &ty, &all, at)?;
+            }
             all.insert(p.name.name.as_str(), ty.clone());
             types.push(ty);
         }

@@ -276,6 +276,10 @@ pub struct Compiler<'a> {
     pub env: Env<'a>,
     /// All copies of generics are found: no new one is made.
     pub sealed: bool,
+    /// `T extends C` of copies made before the classes are linked: checked once they are (generics.rs).
+    pub constraints: Vec<crate::generics::Constraint<'a>>,
+    /// The classes are declared and linked: what implements what, what extends what, is known.
+    pub linked: bool,
     /// The calls through an interface that one function answers (interfaces.rs).
     pub asked_sites: Vec<crate::interfaces::AskedSite>,
     /// Copies of classes that an earlier reading needed, and those that this one does.
@@ -442,6 +446,8 @@ fn one_reading<'a, T>(allocator: &'a Allocator, entries: &[PathBuf], modules: &M
         errors: Vec::new(),
         env: Env::default(),
         sealed: false,
+        constraints: Vec::new(),
+        linked: false,
         depth: 0,
         cells,
         splits: HashMap::new(),
@@ -502,6 +508,10 @@ fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
     compiler.check_supers()?;
     compiler.mark_shared(&modules.2)?;
     compiler.link_classes()?;
+    compiler.linked = true;
+    for c in std::mem::take(&mut compiler.constraints) {
+        compiler.check_constraint_now(&c)?;
+    }
     compiler.check_foreign()?;
     compiler.mark_untaken();
     Ok(())
