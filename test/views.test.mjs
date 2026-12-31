@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
-import { BIN, CHECKED, CLOSED, OUT, STD, build, buildFiles, lang, outside, refuses, watOf, SUBSET_EXT } from './helpers.mjs';
+import { BIN, CLOSED, OUT, STD, build, buildFiles, lang, outside, refuses, watOf, SUBSET_EXT } from './helpers.mjs';
 
 const MEMORY = `${outside('env', 'export const memory: Memory;', 'memory')}\n`;
 const MOTE = `${MEMORY}
@@ -207,8 +207,8 @@ lang('an import by the name of a module, and what a module hands on', () => {
   const listed = spawnSync(BIN, ['files', resolve(dir, `game/a${SUBSET_EXT}`), ...table], { encoding: 'utf8' });
   assert.equal(listed.stdout.trim().split(/\r?\n/).length, 6, listed.stderr);
   const says = (text, re, args = table) => { assert.throws(() => buildFiles('named', { [`game/b${SUBSET_EXT}`]: text }, { args }), re); };
-  says("import { List } from 'other';\nexport function f(): void {}", CHECKED ? /Cannot find module 'other'/ : /b\.\w+:1:22: other: an import is of a file of the module, by its path \(\.\/other\), or by a name of the table \(lib0, lib0\/(, std\/)?\)/);
-  says("import { own } from 'lib0/more/twice';\nexport function f(): void {}", CHECKED ? /'own'/ : /own is not exported by lib0\/more\/twice/);
-  says("import { nothing } from 'lib0';\nexport function f(): void {}", CHECKED ? /nothing/ : /lib0 has no nothing/);
+  says("import { List } from 'other';\nexport function f(): void {}", /b\.\w+:1:22: other: an import is of a file of the module, by its path \(\.\/other\), or by a name of the table \(lib0, lib0\/(, std\/)?\)/);
+  says("import { own } from 'lib0/more/twice';\nexport function f(): void {}", /own is not exported by lib0\/more\/twice/);
+  says("import { nothing } from 'lib0';\nexport function f(): void {}", /lib0 has no nothing/);
   says('export function f(): void {}', /--import lib0: a name and a file/, ['--import', 'lib0']);
 });

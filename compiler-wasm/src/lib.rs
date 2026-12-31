@@ -1,12 +1,12 @@
 //! PROBE: the core of wtsc (texts of the sources and flags in, WAT or what is wrong out) for wasm32-unknown-unknown.
-//! Left out: main.rs (arguments, stdout), check.rs + temporary.rs (tsc, a process), link/ (wasm-opt, a process; wasm-encoder),
+//! Left out: main.rs (arguments, stdout), temporary.rs (a folder on the disk), link/ (wasm-opt, a process; wasm-encoder),
 //! lsp.rs (lsp-server, threads, stdio), bind.rs (only bind-rust uses it).
 #![allow(dead_code)]
 
 macro_rules! core {
     ($($m:ident = $p:literal)*) => { $( #[path = $p] mod $m; )* }
 }
-core!(meta = "../../compiler/src/meta.rs" absent = "../../compiler/src/absent.rs" alias = "../../compiler/src/alias.rs" infer = "../../compiler/src/infer.rs" ambient = "../../compiler/src/ambient.rs" calls = "../../compiler/src/calls.rs" callee = "../../compiler/src/callee.rs" segments = "../../compiler/src/segments.rs"
+core!(meta = "../../compiler/src/meta.rs" access = "../../compiler/src/access.rs" absent = "../../compiler/src/absent.rs" alias = "../../compiler/src/alias.rs" infer = "../../compiler/src/infer.rs" ambient = "../../compiler/src/ambient.rs" calls = "../../compiler/src/calls.rs" callee = "../../compiler/src/callee.rs" segments = "../../compiler/src/segments.rs"
     closures = "../../compiler/src/closures.rs" compiler = "../../compiler/src/compiler.rs" constants = "../../compiler/src/constants.rs"
     construct = "../../compiler/src/construct.rs" declarations = "../../compiler/src/declarations.rs"
     decorators = "../../compiler/src/decorators.rs" emit = "../../compiler/src/emit.rs" expressions = "../../compiler/src/expressions.rs"
@@ -16,7 +16,7 @@ core!(meta = "../../compiler/src/meta.rs" absent = "../../compiler/src/absent.rs
     places = "../../compiler/src/places.rs" source = "../../compiler/src/source.rs" statements = "../../compiler/src/statements.rs"
     strings = "../../compiler/src/strings.rs" syntax = "../../compiler/src/syntax.rs" types = "../../compiler/src/types.rs"
     tuning = "../../compiler/src/tuning.rs" vectorize = "../../compiler/src/vectorize.rs" variables = "../../compiler/src/variables.rs" views = "../../compiler/src/views.rs"
-    features = "../../compiler/src/features.rs" sound = "../../compiler/src/sound.rs" shared = "../../compiler/src/shared.rs"
+    features = "../../compiler/src/features.rs" fields = "../../compiler/src/fields.rs" sound = "../../compiler/src/sound.rs" shared = "../../compiler/src/shared.rs"
     simd = "../../compiler/src/simd.rs" untaken = "../../compiler/src/untaken.rs" vobject = "../../compiler/src/vobject.rs" foreign = "../../compiler/src/foreign.rs");
 mod files {
     include!(concat!(env!("OUT_DIR"), "/files.rs"));

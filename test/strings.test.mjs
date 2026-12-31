@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const POLYFILL = resolve(import.meta.dirname, '../../shell/src/js_string.ts');
 const { jsStringPolyfill } = existsSync(POLYFILL) ? await import(pathToFileURL(POLYFILL).href) : {};
-import { CHECKED, CLOSED, G, OUT, STRINGS, asJs, build, opt, refuses, lang, watOf } from './helpers.mjs';
+import { CLOSED, G, OUT, STRINGS, asJs, build, opt, refuses, lang, watOf } from './helpers.mjs';
 
 const SOURCE = `
   const TITLE = "Warp \\"é\\" \\\\ 끝 \\u{1F642}\\n";
@@ -68,5 +68,5 @@ lang('strings: only what is used is imported, and nothing where none is', () => 
   refuses('q3', 'export function f(s: string): string { return s.trim(); }', /trim of a string is not in the subset/);
   refuses('q4', 'export function f(s: string): string { return s[0]; }', /what is indexed is an array/);
   refuses('q5', 'export function f(): string { return "\\ud800"; }', /half a surrogate pair/);
-  refuses('q6', 'export function f(s: string): bool { return s === 1; }', CHECKED ? /./ : /string compared with|references are equal|compared with null only/);
+  refuses('q6', 'export function f(s: string): bool { return s === 1; }', /string compared with|references are equal|compared with null only/);
 });

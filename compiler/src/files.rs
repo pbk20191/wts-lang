@@ -16,8 +16,7 @@ use crate::compiler::Compiler;
 use crate::source::{Res, Source};
 use crate::syntax::{Top, single_name, top};
 
-/// The end of a source's name: WebAssembly TypeScript. TypeScript itself takes `.ts` alone, so its check reads them under that name
-/// (check.rs). The tests have the same in ../test/helpers.mjs.
+/// The end of a source's name: WebAssembly TypeScript. The tests have the same in ../test/helpers.mjs.
 pub const EXTENSION: &str = "wts";
 
 pub struct File<'a> {
@@ -117,24 +116,6 @@ fn source_of<'a>(s: &'a Statement<'a>) -> Option<&'a StringLiteral<'a>> {
         Statement::ExportFromDeclaration(e) => Some(&e.source),
         _ => None,
     }
-}
-
-/// The files given and all they import, as far as they can be read: what is wrong with them is for others to say.
-pub fn reachable(entries: &[PathBuf], modules: &ModuleTable) -> Vec<(PathBuf, String)> {
-    let (mut out, mut known) = (Vec::new(), HashSet::new());
-    let mut waiting: VecDeque<_> = entries.iter().map(|p| normal(p)).collect();
-    while let Some(path) = waiting.pop_front() {
-        if !known.insert(path.clone()) {
-            continue;
-        }
-        let Ok(text) = read_source(&path) else { continue };
-        let allocator = Allocator::default();
-        let (_, blank) = crate::decorators::taken(&text);
-        let parsed = Parser::new(&allocator, &blank, SourceType::ts()).parse();
-        waiting.extend(parsed.program.body.iter().filter_map(source_of).filter_map(|s| modules.find(&path, s.value.as_str()?)));
-        out.push((path, text));
-    }
-    out
 }
 
 /// Reads and parses the files given and all they import.

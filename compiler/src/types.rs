@@ -18,6 +18,8 @@ pub struct Elem {
     pub pack: Option<Pack>,
     /// An array type of another module (foreign.rs), by its name there.
     pub outer: Option<Rc<OuterArray>>,
+    /// `readonly T[]`: the same array, whose places this type does not write. It goes where `T[]` is taken, not the other way.
+    pub readonly: bool,
 }
 
 /// An array type as the binary of another module has it.

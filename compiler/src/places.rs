@@ -220,6 +220,9 @@ impl<'a> Compiler<'a> {
             };
         }
         let object = self.object(m.object, false)?;
+        if let Type::Ref(c) | Type::View(c) = &object.ty {
+            self.may_name(c.id, name, false, m.span)?;
+        }
         self.when_field(&object.ty, name, m.span)?;
         if let Some((class, field)) = self.field_of(&object.ty, m.name) {
             if let Some(value) = assigned {
@@ -266,6 +269,9 @@ impl<'a> Compiler<'a> {
             let elem = elem.clone();
             if let Some(outer) = elem.outer.as_ref().filter(|o| !o.mutable) {
                 return self.fail(i.span, format!("{} is not written: its places are what it was made with", outer.id));
+            }
+            if elem.readonly {
+                return self.fail(i.span, format!("{} is a readonly array: its places are not written through it", self.src.text_of(i.object.span())));
             }
             let array = self.held(list, reads, &index.code);
             let index = self.held(index, reads, "");

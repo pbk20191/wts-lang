@@ -410,6 +410,9 @@ impl<'a> Compiler<'a> {
             return Ok(Value { code: format!("(call {} (local.get $this))", get.wat_name()), ty: get.ret });
         }
         let o = self.object(m.object, m.optional)?;
+        if let Type::Ref(c) | Type::View(c) = o.ty.sure() {
+            self.may_name(c.id, name, false, m.span)?;
+        }
         self.when_field(o.ty.sure(), name, m.span)?;
         let o = self.present(o, m.optional, m.span)?;
         if matches!(o.ty, Type::Array(_)) && self.src.text_of(m.name) == "length" {
@@ -459,6 +462,9 @@ impl<'a> Compiler<'a> {
             return Ok(None);
         }
         let class = self.unique(i.name.as_str(), i.span).filter(|n| self.class_ids.contains_key(n));
+        if let Some(&id) = class.as_ref().and_then(|c| self.class_ids.get(c)) {
+            self.may_name(id, name, true, i.span)?;
+        }
         let whole: Option<Rc<str>> = class.map(|c| format!("{c}::{name}").into());
         if let Some(whole) = &whole {
             self.when_static(whole, i.span)?;

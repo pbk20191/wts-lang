@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { CHECKED, CLOSED, OUT, build, buildFiles, refuses, lang, outside as declared, watOf, SUBSET_EXT } from './helpers.mjs';
+import { CLOSED, OUT, build, buildFiles, refuses, lang, outside as declared, watOf, SUBSET_EXT } from './helpers.mjs';
 
 const REPORTER = `${declared('wts', 'export function fail(code: i32): void;', 'fail')}\n`;
 class Failure extends Error { constructor(code) { super(`code ${code}`); this.code = code; } }
@@ -36,7 +36,7 @@ lang('without a reporter there is no import and no code: unreachable alone', () 
   assert.throws(() => g.f(-1), WebAssembly.RuntimeError);
   assert.ok(!/import|i32\.const 1\b/.test(watOf('silent')));
   refuses('w1', 'export function f(s: i32): void { trap(s, "why"); }', /a message is for a code that is known here/);
-  refuses('w2', 'export function f(): void { trap(); }', CHECKED ? /./ : /trap takes a code or a message/);
+  refuses('w2', 'export function f(): void { trap(); }', /trap takes a code or a message/);
   refuses('w3', `${declared('wts', 'export function fail(code: f64): void;', 'fail')}\nexport function f(): void { trap(1); }`, /the reporter takes the code/);
 });
 
@@ -70,5 +70,5 @@ lang('throw, try and catch: one tag that carries the object; what is caught is a
   assert.ok(!/\(tag /.test(watOf('silent')), 'no tag where nothing is thrown');
   refuses('h1', 'export function f(): void { throw 1; }', /what is thrown is an object of a class/);
   assert.ok(buildFiles('h2', { [`h2${SUBSET_EXT}`]: 'export function f(): void { try { } finally { } }' }).f);
-  refuses('h3', '@open class A { n: i32 = 0; }\nexport function f(): i32 { try { return 1; } catch (e) { return e.n; } }', CHECKED ? /./ : /e\.n: no field/);
+  refuses('h3', '@open class A { n: i32 = 0; }\nexport function f(): i32 { try { return 1; } catch (e) { return e.n; } }', /e\.n: no field/);
 });

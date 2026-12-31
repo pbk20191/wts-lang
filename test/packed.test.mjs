@@ -130,11 +130,10 @@ lang('the arrays and the packed fields of another module: read, written, made he
 });
 
 lang('refused: a write to an array that is not written, another element than the binary has, two array types for one another', () => {
-  const env = { ...process.env, WTSC_CHECK: '' };
   const bad = (name, body, text, re) => {
     writeFileSync(at(`${name}${SUBSET_EXT}`), `import './${name}.d';\nimport { P, Kids, Sure, Words, make, words } from "a";\n${body}\n`);
     writeFileSync(at(`${name}.d${SUBSET_EXT}`), text);
-    const r = spawnSync(BIN, ['build', at(`${name}${SUBSET_EXT}`), `--wasm=a=${at('a.wasm')}`], { encoding: 'utf8', env });
+    const r = spawnSync(BIN, ['build', at(`${name}${SUBSET_EXT}`), `--wasm=a=${at('a.wasm')}`], { encoding: 'utf8' });
     assert.notEqual(r.status, 0, name);
     assert.match(r.stderr, re);
   };

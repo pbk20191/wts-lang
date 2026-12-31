@@ -276,6 +276,12 @@ pub struct Compiler<'a> {
     pub env: Env<'a>,
     /// All copies of generics are found: no new one is made.
     pub sealed: bool,
+    /// `T extends C` of copies made before the classes are linked: checked once they are (generics.rs).
+    pub constraints: Vec<crate::generics::Constraint<'a>>,
+    /// The classes are declared and linked: what implements what, what extends what, is known.
+    pub linked: bool,
+    /// The copies made for the check of generics (generics.rs, check_copies): in that reading only they are translated.
+    pub check_names: std::collections::HashSet<Rc<str>>,
     /// The calls through an interface that one function answers (interfaces.rs).
     pub asked_sites: Vec<crate::interfaces::AskedSite>,
     /// Copies of classes that an earlier reading needed, and those that this one does.
@@ -358,12 +364,39 @@ pub struct Made {
 }
 
 pub fn compile(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, places: bool) -> Res<Made> {
-    with_classes(entries, modules, export_all, |compiler| {
+    let made = with_classes(entries, modules, export_all, |compiler| {
         compiler.places = places;
         let module = compiler.module(&shown(entries))?;
         let module = compiler.number_sites(module);
         Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
-    })
+    })?;
+    check_unbuilt(entries, modules, export_all)?;
+    Ok(made)
+}
+
+/// The readings of [check_unbuilt] that make a copy of each generic for its check (generics.rs, check_copies).
+pub static CHECK_COPIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the build does not translate is read all the same, and refused where it is wrong, as TypeScript reads it all: the body of
+/// a generic, in a copy of its own whose types are what the parameters extend (`unknown` where they extend nothing); and the side
+/// of a condition of the build (`$wts.feature.x`, `When<"define.NAME", T>`) that it does not take, in a reading with that feature or
+/// bool the other way, one at a time. What these readings make is thrown away: the module is that of the build alone.
+pub fn check_unbuilt(entries: &[PathBuf], modules: &ModuleTable, export_all: bool) -> Res<()> {
+    let read = || with_classes(entries, modules, export_all, |compiler| compiler.module("").map(|_| ()));
+    CHECK_COPIES.store(true, std::sync::atomic::Ordering::Relaxed);
+    let copies = read();
+    CHECK_COPIES.store(false, std::sync::atomic::Ordering::Relaxed);
+    copies?;
+    let mut done = std::collections::BTreeSet::new();
+    while let Some(part) = crate::features::all_asked().into_iter().find(|p| !done.contains(p)) {
+        done.insert(part.clone());
+        let Some((features, bools, how)) = crate::features::turned(&part) else { continue };
+        crate::features::read_as(Some((features, bools)));
+        let other = read();
+        crate::features::read_as(None);
+        other.map_err(|e| format!("{e} (with {how}: a side that this build does not take)"))?;
+    }
+    Ok(())
 }
 
 /// Every file that goes into the module of [entries].
@@ -442,6 +475,9 @@ fn one_reading<'a, T>(allocator: &'a Allocator, entries: &[PathBuf], modules: &M
         errors: Vec::new(),
         env: Env::default(),
         sealed: false,
+        constraints: Vec::new(),
+        linked: false,
+        check_names: std::collections::HashSet::new(),
         depth: 0,
         cells,
         splits: HashMap::new(),
@@ -493,11 +529,20 @@ fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
     compiler.name_all()?;
     compiler.find_copies()?;
     compiler.declare_all()?;
+    // after the types of the fields, which say more of a field that is wrong
+    if let Some((at, message)) = crate::fields::scan(compiler.files.iter().map(|f| f.program)).first().cloned() {
+        return compiler.fail(at, message);
+    }
     compiler.mark_wide()?;
     compiler.mark_plain();
     compiler.check_supers()?;
     compiler.mark_shared(&modules.2)?;
     compiler.link_classes()?;
+    compiler.check_access_below()?;
+    compiler.linked = true;
+    for c in std::mem::take(&mut compiler.constraints) {
+        compiler.check_constraint_now(&c)?;
+    }
     compiler.check_foreign()?;
     compiler.mark_untaken();
     Ok(())
@@ -576,6 +621,7 @@ impl<'a> Compiler<'a> {
             crate::closures::flow(&mut self.fn_flows.borrow_mut(), to, from);
         }
         match (to, from) {
+            (Type::Array(to), Type::Array(from)) if from.readonly && !to.readonly => false,
             (Type::Ref(to), Type::Ref(from)) => self.is_subclass(from.id, to.id),
             (Type::Interface(to), Type::Ref(from)) => self.implements(from.id, to.id),
             (Type::Interface(to), Type::Interface(from)) => self.is_interface_under(from.id, to.id),
@@ -603,6 +649,15 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// What a message that [from] does not go where [to] is needed adds, where the names of the two do not say it.
+    pub fn why_not(to: &Type, from: &Type) -> String {
+        match (to, from) {
+            (Type::Interface(i), Type::Ref(c)) => format!(": {} does not say `implements {}`", c.name, i.name),
+            (Type::Array(to), Type::Array(from)) if from.readonly && !to.readonly => ": the one given is readonly, the one needed is written".into(),
+            _ => String::new(),
+        }
+    }
+
     pub fn check_fits(&mut self, at: Span, to: &Type, from: &Type) -> Res<()> {
         if from.is_opt() && !to.accepts_null() && self.fits(to, from.sure()) {
             return self.null_given(at, to, from);
@@ -610,7 +665,7 @@ impl<'a> Compiler<'a> {
         if self.fits(to, from) {
             return Ok(());
         }
-        let why = if let (Type::Interface(i), Type::Ref(c)) = (to, from) { format!(": {} does not say `implements {}`", c.name, i.name) } else { String::new() };
+        let why = Self::why_not(to, from);
         let (from, to) = (self.types.show(from), self.types.show(to));
         self.fail(at, format!("{from} given where {to} is needed{why}"))
     }

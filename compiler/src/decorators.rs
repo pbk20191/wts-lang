@@ -2,18 +2,18 @@
 //!
 //!   @view(16) class Mote { @at(4) x!: i32; @at(8, "f32") y!: f64 }       a view and the places of its fields
 //!
-//! gc.d.ts declares them, so TypeScript's check reads the source as it is. Here they are found in the text before the parser, which
-//! is given spaces in their place: every place after them stays where it was, and what the parser sees is the class without them.
-//! Before a function TypeScript takes none: it is given a copy without those (`HINTS`).
+//! gc.d.ts declares them, so an editor that reads the source as TypeScript takes it as it is. Here they are found in the text before
+//! the parser, which is given spaces in their place: every place after them stays where it was, and what the parser sees is the class
+//! without them. Before a function TypeScript takes none (`HINTS`).
 
 /// The names that are known; another decorator is left to the parser, and refused after it.
 /// All but `@view` and `@at` take nothing, and have no parentheses (groups.rs, tuning.rs).
 pub const NAMES: [&str; 9] = ["view", "at", "open", "distinct", "inline", "noinline", "removable", "idempotent", "vectorize"];
 
-/// Those before a function, for the optimiser (tuning.rs), and the one before a loop (vectorize.rs). TypeScript has no decorators there: the copy that it checks is without them.
+/// Those before a function, for the optimiser (tuning.rs), and the one before a loop (vectorize.rs). TypeScript has no decorators there.
 pub const HINTS: [&str; 5] = ["inline", "noinline", "removable", "idempotent", "vectorize"];
 
-/// [text] with spaces in the place of the hints: what TypeScript is given.
+/// [text] with spaces in the place of the hints.
 pub fn without_hints(text: &str) -> String {
     let mut out = text.to_string();
     for tag in found(text).iter().filter(|t| HINTS.contains(&t.name)) {

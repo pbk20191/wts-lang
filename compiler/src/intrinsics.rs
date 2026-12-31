@@ -67,6 +67,9 @@ impl<'a> Compiler<'a> {
         if let Some(outer) = elem.outer.as_ref().filter(|o| !o.mutable) {
             return self.fail(args[0].span(), format!("{} is not written: its places are what it was made with", outer.id));
         }
+        if elem.readonly {
+            return self.fail(args[0].span(), format!("{} is a readonly array: its places are not written through it", self.src.text_of(args[0].span())));
+        }
         let mut from = self.types.array(&elem);
         let places = match count {
             5 => [Type::I32, to.ty, Type::I32, Type::I32].to_vec(),

@@ -21,11 +21,40 @@ pub type Env<'a> = Rc<HashMap<&'a str, Type>>;
 /// A copy whose types need another copy, and so on this many times, has no end (`class A<T> { x: A<A<T>> .. }`).
 const DEEPEST_COPY: usize = 64;
 
+/// `T extends C` of a copy, to be checked.
+pub struct Constraint<'a> {
+    base: Rc<str>,
+    name: &'a str,
+    said: &'a TSType<'a>,
+    ty: Type,
+    env: Env<'a>,
+    at: Span,
+}
+
 #[derive(Clone, Copy)]
 pub enum Template<'a> {
     Class(&'a Class<'a>),
     Function(&'a Function<'a>),
     Interface(&'a TSInterfaceDeclaration<'a>),
+}
+
+impl<'a> Template<'a> {
+    pub fn parameters(&self) -> &'a [TSTypeParameter<'a>] {
+        let p = match self {
+            Template::Interface(i) => &i.type_parameters,
+            Template::Class(c) => &c.type_parameters,
+            Template::Function(f) => &f.type_parameters,
+        };
+        p.as_ref().map_or(&[][..], |p| p.params.as_slice())
+    }
+
+    pub fn span(&self) -> Span {
+        match self {
+            Template::Interface(i) => i.span,
+            Template::Class(c) => c.span,
+            Template::Function(f) => f.span,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -104,8 +133,13 @@ impl<'a> Compiler<'a> {
             TSType::TSUnknownKeyword(_) => return Ok(Type::Thrown),
             TSType::TSNumberKeyword(_) => return self.fail(n.span(), "`number` is not in the subset: i32 or f64"),
             TSType::TSArrayType(a) => return self.array_type(&a.element_type),
-            // readonly T[]: the same array (that it is not written is TypeScript's to say)
-            TSType::TSTypeOperatorType(o) if o.operator == TSTypeOperatorOperator::Readonly => return self.type_of(&o.type_annotation),
+            // readonly T[]: the same array, not written through this type
+            TSType::TSTypeOperatorType(o) if o.operator == TSTypeOperatorOperator::Readonly => {
+                return Ok(match self.type_of(&o.type_annotation)? {
+                    Type::Array(e) => Type::Array(Rc::new(Elem { readonly: true, ..(*e).clone() })),
+                    other => other,
+                });
+            }
             TSType::TSParenthesizedType(p) => return self.type_of(&p.type_annotation),
             TSType::TSTupleType(t) => return self.tuple_type(t),
             TSType::TSTypeReference(r) => {
@@ -167,7 +201,7 @@ impl<'a> Compiler<'a> {
 
     pub fn array_type(&mut self, elem: &'a TSType<'a>) -> Res<Type> {
         let (ty, pack) = self.element_type(elem)?;
-        Ok(Type::Array(Rc::new(Elem { ty, pack, outer: None })))
+        Ok(Type::Array(Rc::new(Elem { ty, pack, outer: None, readonly: false })))
     }
 
     /// What a place of an array holds, and how it is kept.
@@ -270,6 +304,38 @@ impl<'a> Compiler<'a> {
         self.copy_for(base, written?.into_iter().map(Some).collect(), at)
     }
 
+    /// `T extends C`: [ty], what T is in a copy, is a C. `number` is every number type, as TypeScript has them all as one; a
+    /// constraint that the subset has no type for is TypeScript's own and says nothing here. A class or an interface is checked
+    /// once the classes are linked.
+    fn check_constraint(&mut self, base: &str, p: &'a TSTypeParameter<'a>, ty: &Type, all: &HashMap<&'a str, Type>, at: Span) -> Res<()> {
+        let Some(said) = p.constraint.as_ref() else { return Ok(()) };
+        let c = Constraint { base: base.into(), name: p.name.name.as_str(), said, ty: ty.clone(), env: Rc::new(all.clone()), at };
+        if self.linked || matches!(said, TSType::TSNumberKeyword(_) | TSType::TSBooleanKeyword(_)) {
+            self.check_constraint_now(&c)
+        } else {
+            self.constraints.push(c);
+            Ok(())
+        }
+    }
+
+    pub fn check_constraint_now(&mut self, c: &Constraint<'a>) -> Res<()> {
+        let holds = match c.said {
+            TSType::TSNumberKeyword(_) => matches!(c.ty, Type::I32 | Type::I64 | Type::F32 | Type::F64),
+            TSType::TSBooleanKeyword(_) => matches!(c.ty, Type::Bool),
+            _ => {
+                let outer = std::mem::replace(&mut self.env, c.env.clone());
+                let said = self.type_of(c.said);
+                self.env = outer;
+                said.map_or(true, |said| self.fits(&said, &c.ty))
+            }
+        };
+        if holds {
+            return Ok(());
+        }
+        let shown = self.types.show(&c.ty);
+        self.fail(c.at, format!("{}: {shown} is given for {}, which extends {}", c.base, c.name, self.src.text_of(c.said.span())))
+    }
+
     /// The same, the types known; None: one that is left out.
     pub fn copy_for(&mut self, base: &str, written: Vec<Option<Type>>, at: Span) -> Res<Instance> {
         let template = self.templates[base];
@@ -304,6 +370,9 @@ impl<'a> Compiler<'a> {
                 (None, Some(t)) => t.clone(),
                 (None, None) => return self.fail(at, format!("{base} takes {} types", parameters.len())),
             };
+            if !matches!(template, Template::Function(_) if self.is_callee(p)) {
+                self.check_constraint(base, p, &ty, &all, at)?;
+            }
             all.insert(p.name.name.as_str(), ty.clone());
             types.push(ty);
         }
@@ -439,6 +508,9 @@ impl<'a> Compiler<'a> {
             }
             self.make_copies(uses)?;
         }
+        if crate::compiler::CHECK_COPIES.load(std::sync::atomic::Ordering::Relaxed) {
+            self.check_copies()?;
+        }
         // what an earlier reading needed (compiler.rs, with_classes)
         for one in std::mem::take(&mut self.copies) {
             let types: Option<Vec<Type>> = one.types.iter().map(|t| self.here(t)).collect();
@@ -447,6 +519,43 @@ impl<'a> Compiler<'a> {
             }
         }
         self.sealed = true;
+        Ok(())
+    }
+
+    /// For the check of what is not built (compiler.rs, check_unbuilt): a copy of each generic of the top of a file, its types what
+    /// its parameters extend, or what they are when left out, or `unknown`. Where a parameter extends what has no one type here (a
+    /// number, which is i32 and f64 and more; a function type, whose copy is made for the function given), the generic has none.
+    fn check_copies(&mut self) -> Res<()> {
+        let mut bases: Vec<(Rc<str>, Template<'a>)> = self.templates.iter().filter(|(b, _)| !self.methods_of.contains_key(*b)).map(|(b, t)| (b.clone(), *t)).collect();
+        bases.sort_by_key(|(_, t)| t.span().start);
+        'bases: for (base, template) in bases {
+            let parameters = template.parameters();
+            let mut env: HashMap<&'a str, Type> = HashMap::new();
+            let mut types = Vec::new();
+            for p in parameters {
+                let ty = match (p.constraint.as_ref(), p.default.as_ref()) {
+                    (Some(TSType::TSBooleanKeyword(_)), _) => Type::Bool,
+                    (Some(TSType::TSNumberKeyword(_) | TSType::TSFunctionType(_)), _) => continue 'bases,
+                    (Some(t), _) | (None, Some(t)) => {
+                        let outer = std::mem::replace(&mut self.env, Rc::new(env.clone()));
+                        let ty = self.type_of(t);
+                        self.env = outer;
+                        match ty {
+                            Ok(Type::Bare(_) | Type::Fn(_) | Type::Callee(_)) | Err(_) => continue 'bases,
+                            Ok(ty) => ty,
+                        }
+                    }
+                    (None, None) => Type::Thrown,
+                };
+                env.insert(p.name.name.as_str(), ty.clone());
+                types.push(Some(ty));
+            }
+            let name = match self.copy_for(&base, types, template.span())? {
+                Instance::Class(c) | Instance::Interface(c) => c.name,
+                Instance::Function(f) => self.functions[f].name.clone(),
+            };
+            self.check_names.insert(name);
+        }
         Ok(())
     }
 
@@ -463,7 +572,7 @@ impl<'a> Compiler<'a> {
             Type::Interface(c) => Type::Interface(self.interface_ids.get(&c.name).map(|&id| self.interfaces[id].me.clone())?),
             Type::Opt(t) => Type::Opt(Rc::new(self.here(t)?)),
             Type::Maybe(t) => Type::Maybe(Rc::new(self.here(t)?)),
-            Type::Array(e) if e.outer.is_none() => Type::Array(Rc::new(Elem { ty: self.here(&e.ty)?, pack: e.pack, outer: None })),
+            Type::Array(e) if e.outer.is_none() => Type::Array(Rc::new(Elem { ty: self.here(&e.ty)?, pack: e.pack, outer: None, readonly: e.readonly })),
             Type::Fn(s) => Type::Fn(signature(s)?),
             Type::Bare(s) => Type::Bare(signature(s)?),
             Type::Array(_) | Type::Callee(_) | Type::Tuple(_) => return None,

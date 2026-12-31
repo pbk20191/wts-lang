@@ -4,9 +4,9 @@
 //!
 //! What every engine that has Wasm GC also has is no feature: it is always there (the table in docs/language.md).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use oxc_ast::ast::*;
 use oxc_span::Span;
@@ -62,6 +62,52 @@ pub struct Build {
 
 static BUILD: OnceLock<Build> = OnceLock::new();
 
+/// The features and the bools of `--define` that a reading of the sides the build does not take has in place of the build's
+/// (compiler.rs, check_unbuilt): the build's with one of them the other way. None: the build's own.
+static OTHER: Mutex<Option<(Vec<&'static str>, Vec<String>)>> = Mutex::new(None);
+
+/// The features and the bools of the build that the sources ask about (`$wts.feature.x`, `When<"define.NAME", T>`): `x`, `define.NAME`.
+static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+const FLIPPED: [Define; 2] = [Define::Bool(false), Define::Bool(true)];
+
+fn asked(part: &str) {
+    ASKED.lock().expect("no other thread fails with it").insert(part.to_string());
+}
+
+/// What the sources have asked about so far, in any reading.
+pub fn all_asked() -> Vec<String> {
+    ASKED.lock().expect("no other thread fails with it").iter().cloned().collect()
+}
+
+/// The build with [part] the other way: the features (one that cannot be with it goes), the bools of --define that are turned, and
+/// how it is said. None: [part] is a value of --define that is no bool, or none.
+pub fn turned(part: &str) -> Option<(Vec<&'static str>, Vec<String>, String)> {
+    if let Some(name) = part.strip_prefix("define.") {
+        let Some(Define::Bool(b)) = define(name) else { return None };
+        return Some((build().features.clone(), vec![name.to_string()], format!("--define {name}={}", !b)));
+    }
+    let feature = known(part)?;
+    let mut features = build().features.clone();
+    if features.contains(&feature) {
+        features.retain(|f| *f != feature);
+        return Some((features, Vec::new(), format!("--features=-{feature}")));
+    }
+    for (a, b) in NOT_TOGETHER {
+        let other = if *a == feature { b } else if *b == feature { a } else { continue };
+        features.retain(|f| f != other);
+    }
+    features.push(feature);
+    Some((features, Vec::new(), format!("--features=+{feature}")))
+}
+
+/// Reads with [other] in place of the build's features and bools (see [turned]); None: the build's again.
+pub fn read_as(other: Option<(Vec<&'static str>, Vec<String>)>) {
+    let relaxed = other.as_ref().map_or(&build().features, |o| &o.0).contains(&"relaxedSimd");
+    crate::simd::RELAXED.store(relaxed, std::sync::atomic::Ordering::Relaxed);
+    *OTHER.lock().expect("no other thread fails with it") = other;
+}
+
 fn build() -> &'static Build {
     BUILD.get_or_init(Build::default)
 }
@@ -94,7 +140,10 @@ pub fn on(condition: &str) -> bool {
         let (not, part) = part.strip_prefix('!').map_or((false, part), |p| (true, p));
         let holds = match part.strip_prefix("define.") {
             Some(name) => matches!(define(name), Some(Define::Bool(true))),
-            None => build().features.contains(&part),
+            None => match &*OTHER.lock().expect("no other thread fails with it") {
+                Some((features, _)) => features.contains(&part),
+                None => build().features.contains(&part),
+            },
         };
         holds != not
     })
@@ -122,7 +171,12 @@ fn guard_text(part: &str) -> String {
 }
 
 pub fn define(name: &str) -> Option<&'static Define> {
-    build().defines.iter().find(|d| d.0 == name).map(|d| &d.1)
+    let said = build().defines.iter().find(|d| d.0 == name).map(|d| &d.1);
+    let turned = OTHER.lock().expect("no other thread fails with it").as_ref().is_some_and(|(_, bools)| bools.iter().any(|b| b == name));
+    match said {
+        Some(Define::Bool(b)) if turned => Some(&FLIPPED[usize::from(!*b)]),
+        _ => said,
+    }
 }
 
 /// `a,b`: these and no others. `+a,-b`: the ones before, with a and without b.
@@ -192,24 +246,6 @@ pub fn binaryen() -> String {
     flags.join(" ")
 }
 
-/// For TypeScript: what `$define` has in this build. `$feature` is in gc.d.ts, the same for every build.
-pub fn define_declarations() -> String {
-    let fields: Vec<_> = build()
-        .defines
-        .iter()
-        .map(|(name, value)| {
-            let ty = match value {
-                Define::Bool(_) => "boolean",
-                Define::I32(_) => "i32",
-                Define::F64(_) => "f64",
-                Define::Text(_) => "string",
-            };
-            format!("readonly {name}: {ty};")
-        })
-        .collect();
-    format!("// Written by the compiler from --define: what $wts.define has in this build (gc.d.ts declares the interface, this adds to it).\ninterface WtsDefine {{ {} }}\n", fields.join(" "))
-}
-
 /// The things that are there with a feature only (`When<"f", T>`), by what they are.
 #[derive(Default)]
 pub struct Whens {
@@ -250,8 +286,8 @@ pub fn known_bool<'a>(test: &'a Expression<'a>) -> Option<bool> {
             _ => None,
         },
         e => match dollar(e) {
-            Some(("$feature", name, _)) => known(name).filter(|f| *f == name).map(on),
-            Some((_, name, _)) => match define(name) {
+            Some(("$feature", name, _)) => known(name).filter(|f| *f == name).inspect(|f| asked(f)).map(on),
+            Some((_, name, _)) => match define(name).inspect(|_| asked(&format!("define.{name}"))) {
                 Some(Define::Bool(b)) => Some(*b),
                 _ => None,
             },
@@ -312,6 +348,7 @@ impl<'a> Compiler<'a> {
         } else {
             return self.fail(r.span, format!("{word}{HOW}"));
         };
+        asked(&part);
         let part = if word == "Unless" { format!("!{part}") } else { part };
         // a condition in a condition: both
         Ok(Some(kept(match self.when_in(inner)? {

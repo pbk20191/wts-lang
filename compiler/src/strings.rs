@@ -54,7 +54,7 @@ fn quoted(s: &str) -> String {
 impl<'a> Compiler<'a> {
     /// The array type that the builtins read and write: `(array (mut i16))`.
     fn chars(&mut self) -> String {
-        self.types.array(&Rc::new(Elem { ty: Type::I32, pack: Some(Pack { bits: 16, signed: false }), outer: None }))
+        self.types.array(&Rc::new(Elem { ty: Type::I32, pack: Some(Pack { bits: 16, signed: false }), outer: None, readonly: false }))
     }
 
     /// The call of a builtin; the import is there when something calls it.
@@ -172,7 +172,7 @@ impl<'a> Compiler<'a> {
 
     /// `fromCharCodeArray(a, from, to)` and `intoCharCodeArray(s, a, at)`, of a `u16[]`.
     pub fn call_chars(&mut self, e: &'a CallExpression<'a>, name: &str) -> Res<Option<Value>> {
-        let chars = Type::Array(Rc::new(Elem { ty: Type::I32, pack: Some(Pack { bits: 16, signed: false }), outer: None }));
+        let chars = Type::Array(Rc::new(Elem { ty: Type::I32, pack: Some(Pack { bits: 16, signed: false }), outer: None, readonly: false }));
         let (builtin, params, ty) = match name {
             "fromCharCodeArray" => ("fromCharCodeArray", [&chars, &Type::I32, &Type::I32], Type::Str),
             "intoCharCodeArray" => ("intoCharCodeArray", [&Type::Str, &chars, &Type::I32], Type::I32),

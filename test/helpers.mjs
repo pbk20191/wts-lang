@@ -11,7 +11,7 @@ import { readdirSync } from 'node:fs';
 /** The end of a source's name (the compiler's own: EXTENSION in ../compiler/src/files.rs). */
 export const SUBSET_EXT = '.wts';
 // Nothing outside this folder is needed: the compiler is env WTSC or the one built here (cargo build --release in ../compiler), Binaryen's wasm-opt
-// env WASM_OPT, one in a .toolchain/ here or beside this folder, or that of the PATH; TypeScript 7 env WTS_TSC or an installed one nearby.
+// env WASM_OPT, one in a .toolchain/ here or beside this folder, or that of the PATH.
 const HERE = resolve(import.meta.dirname, '..'), EXE = process.platform === 'win32' ? '.exe' : '';
 const built = resolve(HERE, `compiler/target/release/wtsc${EXE}`);
 const WTSC = process.env.WTSC ? resolve(process.env.WTSC) : existsSync(built) ? built : undefined;
@@ -23,13 +23,8 @@ export const FIXTURES = resolve(import.meta.dirname, 'fixtures'), STD = resolve(
 export const OUT = mkdtempSync(join(tmpdir(), 'wts-lang-'));
 process.on('exit', () => rmSync(OUT, { recursive: true, force: true }));
 export const OPT = WASM_OPT, BIN = WTSC, skip = NO_WTSC;
-/** TypeScript looks first, as in a build; GC_NOCHECK=1 leaves it out, and the compiler alone has to refuse. */
-const tsc = process.env.WTS_TSC ?? [resolve(HERE, 'node_modules/.bin/tsc'), resolve(HERE, '../tools/node_modules/.bin/tsc')].find((p) => existsSync(p)) ?? '';
-export const CHECKED = !process.env.GC_NOCHECK && existsSync(tsc);
 // what the tests are built with where a test says nothing else (--features=.. on the line says all of it anew)
 process.env.WTSC_FEATURES = 'exceptions,jsStringImports,multiMemory';
-delete process.env.WTSC_CHECK;
-if (CHECKED) process.env.WTSC_CHECK = tsc;
 export const G = ['--enable-gc', '--enable-simd', '--enable-reference-types', '--enable-nontrapping-float-to-int', '--enable-bulk-memory', '--enable-mutable-globals', '--enable-exception-handling', '--enable-tail-call'];
 export const CLOSED = ['--closed-world', '--traps-never-happen', '--type-unfinalizing', '-O3', '--type-ssa', '--gufa', '-O3', '--type-merging', '-O3', '--type-finalizing'];
 export const compile = (file) => { const r = spawnSync(BIN, ['build', file], { encoding: 'utf8', maxBuffer: 1 << 28 }); if (r.error) throw r.error; if (r.status !== 0) throw new Error(r.stderr); return r.stdout; };
