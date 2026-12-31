@@ -22,7 +22,12 @@ impl<'a> Compiler<'a> {
                     ClassElement::MethodDefinition(m) if m.kind != MethodDefinitionKind::Constructor => (&m.key, m.r#static, m.accessibility),
                     _ => continue,
                 };
-                if static_ == is_static && key.static_name().is_some_and(|n| n == name) {
+                // a plain name is held against [name] as it is, without the name being made
+                let same = match key {
+                    PropertyKey::StaticIdentifier(id) => id.name == name,
+                    _ => key.static_name().is_some_and(|n| n == name),
+                };
+                if static_ == is_static && same {
                     return Some((c, said.unwrap_or(TSAccessibility::Public)));
                 }
             }
@@ -81,6 +86,10 @@ impl<'a> Compiler<'a> {
     pub fn may_make(&self, class: ClassId, at: Span) -> Res<()> {
         let Some(owner) = self.classes[class].constructor_owner else { return Ok(()) };
         let said = self.classes[owner].constructor.as_ref().and_then(|k| k.decl.accessibility).unwrap_or(TSAccessibility::Public);
+        // where the code stands is looked for only when it matters (it goes over every class)
+        if said == TSAccessibility::Public {
+            return Ok(());
+        }
         let here = self.class_around(at);
         let name = &self.classes[owner].me.name;
         match said {

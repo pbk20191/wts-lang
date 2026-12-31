@@ -29,6 +29,7 @@ pub mod features;
 pub mod fields;
 pub mod files;
 pub mod foreign;
+pub mod fx;
 pub mod generics;
 pub mod groups;
 pub mod hints;

@@ -1,8 +1,9 @@
 //! The state of one compilation, and its steps in order.
 
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Function, MethodDefinition, Program, TSIndexSignature};
@@ -12,6 +13,7 @@ use crate::constants::Constant;
 use crate::construct::Building;
 use crate::failure::Site;
 use crate::files::{File, ModuleTable, load};
+use crate::fx::{HashMap, HashSet};
 use crate::generics::{Env, Template};
 use crate::interfaces::{Interface, InterfaceId};
 use crate::named::Named;
@@ -186,7 +188,7 @@ pub struct Leave<'a> {
     /// A block: only `break name` leaves it.
     pub by_name_only: bool,
     /// The variables that have no value yet where a `break` leaves it (sound.rs): of all of them.
-    pub breaks: Option<std::collections::HashSet<String>>,
+    pub breaks: Option<crate::fx::HashSet<String>>,
 }
 
 /// `finally { .. }` of a try that what is written stands in.
@@ -272,6 +274,13 @@ pub struct Compiler<'a> {
     pub inferred: HashMap<(u32, String), Vec<Option<Type>>>,
     /// What is wrong in the functions that were written so far.
     pub errors: Vec<String>,
+    /// A function that failed is read again, each statement that is refused told and passed over (statements.rs, statement_kept).
+    pub recovering: bool,
+    /// In the function being read again: what a refused statement declared or assigned to.
+    pub poisoned: HashSet<&'a str>,
+    /// Where something was found wrong before anything was translated (sound.rs, fields.rs, enums.rs): what the translation finds
+    /// wrong in the same function or method is not told, as it may be the same thing again.
+    pub early: Vec<Span>,
     /// What the type parameters stand for here.
     pub env: Env<'a>,
     /// All copies of generics are found: no new one is made.
@@ -281,7 +290,7 @@ pub struct Compiler<'a> {
     /// The classes are declared and linked: what implements what, what extends what, is known.
     pub linked: bool,
     /// The copies made for the check of generics (generics.rs, check_copies): in that reading only they are translated.
-    pub check_names: std::collections::HashSet<Rc<str>>,
+    pub check_names: crate::fx::HashSet<Rc<str>>,
     /// The calls through an interface that one function answers (interfaces.rs).
     pub asked_sites: Vec<crate::interfaces::AskedSite>,
     /// Copies of classes that an earlier reading needed, and those that this one does.
@@ -378,48 +387,409 @@ pub fn compile(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, pla
 /// [compile], with [before] and [after] the module of each reading of the build itself is written (wtsc lsp-worker: the hints).
 pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, places: bool, mut before: impl FnMut(&mut Compiler), mut after: impl FnMut(&mut Compiler)) -> Res<Made> {
     let allocator = Allocator::default();
-    let loaded = Loaded::new(&allocator, entries, modules)?;
-    let mut generics = true;
-    let made = with_loaded(&loaded, modules, export_all, |compiler| {
-        compiler.places = places;
-        before(compiler);
-        let module = compiler.module(&shown(entries));
-        after(compiler);
-        let module = compiler.number_sites(module?);
-        generics = compiler.has_generics();
-        Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
-    })?;
-    check_unbuilt(&loaded, modules, export_all, generics)?;
-    Ok(made)
+    let (loaded, texts) = crate::files::taking(|| Loaded::new(&allocator, entries, modules));
+    let loaded = loaded?;
+    let generics = std::cell::Cell::new(true);
+    let told_all = TELL_ALL.swap(true, Relaxed);
+    let mut build = || {
+        with_loaded(&loaded, modules, export_all, |compiler| {
+            compiler.places = places;
+            before(compiler);
+            let module = compiler.module(&shown(entries));
+            after(compiler);
+            generics.set(compiler.has_generics());
+            let module = compiler.number_sites(module?);
+            Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
+        })
+    };
+    // also where the build failed: what else is wrong is told with it
+    let mut told = Told::default();
+    let made = match side_by_side() {
+        None => {
+            let made = build();
+            if let Err(e) = &made {
+                told.add(e, None);
+            }
+            check_unbuilt(&loaded, modules, export_all, generics.get(), &mut told);
+            made
+        }
+        Some(threads) => {
+            let apart = Apart::new(entries, modules, export_all, texts);
+            std::thread::scope(|scope| {
+                apart.start(scope, threads - 1);
+                let made = build();
+                if let Err(e) = &made {
+                    told.add(e, None);
+                }
+                apart.built(generics.get(), crate::features::all_asked());
+                apart.start(scope, threads - 1);
+                // this thread takes its part of what is left
+                apart.work();
+                apart.tell(&mut told);
+                made
+            })
+        }
+    };
+    TELL_ALL.store(told_all, Relaxed);
+    told.result()?;
+    made
 }
 
-/// The readings of [check_unbuilt] that make a copy of each generic for its check (generics.rs, check_copies).
-pub static CHECK_COPIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A build (wtsc build, wtsc lsp-worker): a function that fails is read again for all that is wrong in it (Compiler::unit). The tools
+/// that read a source for something else (wtsc nulls, closures, vobject ..) read it as before.
+pub static TELL_ALL: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The readings of [check_unbuilt] that make a copy of each generic for its check (generics.rs, check_copies).
+    static CHECK_COPIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A reading whose module is thrown away (compiler.rs, check_unbuilt): it stops once nothing can be wrong any more.
+    static THROWN_AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// This thread reads for the check of generics.
+pub fn checking_copies() -> bool {
+    CHECK_COPIES.get()
+}
+
+/// The module of the reading of this thread is thrown away: only what is wrong in it is asked (emit.rs).
+pub fn thrown_away() -> bool {
+    THROWN_AWAY.get()
+}
+
+/// One reading of [check_unbuilt]: the check of generics, or the build with a feature or bool of `--define` the other way.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Unbuilt {
+    Generics,
+    Turned(String),
+}
 
 /// What the build does not translate is read all the same, and refused where it is wrong, as TypeScript reads it all: the body of
 /// a generic, in a copy of its own whose types are what the parameters extend (`unknown` where they extend nothing); and the side
 /// of a condition of the build (`$wts.feature.x`, `When<"define.NAME", T>`) that it does not take, in a reading with that feature or
-/// bool the other way, one at a time. What these readings make is thrown away: the module is that of the build alone.
+/// bool the other way, one at a time. What these readings make is thrown away: the module is that of the build alone. What each finds
+/// wrong is added to [told], where no other reading told of that place.
 /// [generics]: the files have a generic that is not a method, which the reading for the check of generics makes a copy of (a
 /// reading without one would read what the build did, as the build did).
-pub fn check_unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, generics: bool) -> Res<()> {
-    let read = || with_loaded(loaded, modules, export_all, |compiler| compiler.module("").map(|_| ()));
+pub fn check_unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, generics: bool, told: &mut Told) {
     if generics {
-        CHECK_COPIES.store(true, std::sync::atomic::Ordering::Relaxed);
-        let copies = read();
-        CHECK_COPIES.store(false, std::sync::atomic::Ordering::Relaxed);
-        copies?;
+        tell(told, &Unbuilt::Generics, &unbuilt(loaded, modules, export_all, &Unbuilt::Generics));
     }
     let mut done = std::collections::BTreeSet::new();
     while let Some(part) = crate::features::all_asked().into_iter().find(|p| !done.contains(p)) {
         done.insert(part.clone());
-        let Some((features, bools, how)) = crate::features::turned(&part) else { continue };
-        crate::features::read_as(Some((features, bools)));
-        let other = read();
-        crate::features::read_as(None);
-        other.map_err(|e| format!("{e} (with {how}: a side that this build does not take)"))?;
+        if crate::features::turned(&part).is_some() {
+            let job = Unbuilt::Turned(part);
+            tell(told, &job, &unbuilt(loaded, modules, export_all, &job));
+        }
     }
-    Ok(())
+}
+
+/// What the reading [job] found wrong, added to [told].
+fn tell(told: &mut Told, job: &Unbuilt, done: &Res<()>) {
+    let Err(e) = done else { return };
+    match job {
+        Unbuilt::Generics => told.add(e, None),
+        Unbuilt::Turned(part) => {
+            let how = crate::features::turned(part).map(|(_, _, how)| how).unwrap_or_default();
+            told.add(e, Some(&format!(" (with {how}: a side that this build does not take)")));
+        }
+    }
+}
+
+/// The reading [job] of [check_unbuilt], in this thread.
+fn unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, job: &Unbuilt) -> Res<()> {
+    let read = || {
+        THROWN_AWAY.set(true);
+        let done = with_loaded(loaded, modules, export_all, |compiler| compiler.module("").map(|_| ()));
+        THROWN_AWAY.set(false);
+        done
+    };
+    match job {
+        Unbuilt::Generics => {
+            CHECK_COPIES.set(true);
+            let copies = read();
+            CHECK_COPIES.set(false);
+            copies
+        }
+        Unbuilt::Turned(part) => {
+            let Some((features, bools, _)) = crate::features::turned(part) else { return Ok(()) };
+            crate::features::read_as(Some((features, bools)));
+            let other = read();
+            crate::features::read_as(None);
+            other
+        }
+    }
+}
+
+/// The reading [job] of [check_unbuilt], with the files parsed anew (from the texts given to this thread), and what it asked about.
+fn apart(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, job: &Unbuilt) -> (Res<()>, Vec<String>) {
+    crate::features::forget_asked();
+    let allocator = Allocator::default();
+    let done = Loaded::new(&allocator, entries, modules).and_then(|loaded| unbuilt(&loaded, modules, export_all, job));
+    let asked = crate::features::all_asked();
+    crate::features::forget_asked();
+    (done, asked)
+}
+
+/// How many threads the readings of [check_unbuilt] may take, side by side; None: one, this one (one core, or a Wasm module, which
+/// has no threads, or WTSC_THREADS=1).
+fn side_by_side() -> Option<usize> {
+    if cfg!(target_family = "wasm") {
+        return None;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let threads = std::env::var("WTSC_THREADS").ok().and_then(|t| t.parse::<usize>().ok()).filter(|&t| t > 0).unwrap_or(cores);
+    (threads > 1).then_some(threads)
+}
+
+/// [check_unbuilt], with its readings in threads side by side, each with the files parsed anew from the texts the build read. They
+/// start with the reading of the build itself, from what the texts show they will be (a generic of the top, `$wts.feature.x`,
+/// `When<"define.NAME", T>`); what the build and each reading then asked about is read as well. What they find wrong is told as
+/// [check_unbuilt] tells it: the same readings are made (and maybe more, which are not looked at), and what each found is added in
+/// the order in which it makes them.
+struct Apart<'e> {
+    entries: &'e [PathBuf],
+    modules: &'e ModuleTable,
+    export_all: bool,
+    texts: crate::files::Texts,
+    state: std::sync::Mutex<Jobs>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Jobs {
+    waiting: Vec<Unbuilt>,
+    /// Every reading that was asked for: waiting, being read, read.
+    known: std::collections::BTreeSet<Unbuilt>,
+    running: usize,
+    /// The threads that were started.
+    threads: usize,
+    /// The build itself is read: no job comes of it any more.
+    built: bool,
+    /// What each reading said, and what it asked about.
+    made: std::collections::BTreeMap<Unbuilt, (Res<()>, Vec<String>)>,
+    /// The build's own: whether it has a generic that is checked, and what it asked about.
+    asked: Option<(bool, Vec<String>)>,
+}
+
+impl Jobs {
+    fn add(&mut self, job: Unbuilt) {
+        if let Unbuilt::Turned(part) = &job
+            && crate::features::turned(part).is_none()
+        {
+            return;
+        }
+        if self.known.insert(job.clone()) {
+            self.waiting.push(job);
+        }
+    }
+}
+
+impl<'e> Apart<'e> {
+    fn new(entries: &'e [PathBuf], modules: &'e ModuleTable, export_all: bool, texts: crate::files::Texts) -> Apart<'e> {
+        let mut jobs = Jobs::default();
+        let (generics, parts) = foreseen(&texts);
+        if generics {
+            jobs.add(Unbuilt::Generics);
+        }
+        parts.into_iter().for_each(|p| jobs.add(Unbuilt::Turned(p)));
+        Apart { entries, modules, export_all, texts, state: std::sync::Mutex::new(jobs), changed: std::sync::Condvar::new() }
+    }
+
+    /// Threads that read what is waiting, until all is read: as many as there are jobs waiting, and no more than [threads] in all.
+    fn start<'s>(&'s self, scope: &'s std::thread::Scope<'s, '_>, threads: usize) {
+        let more = {
+            let mut jobs = self.lock();
+            let more = threads.saturating_sub(jobs.threads).min(jobs.waiting.len());
+            jobs.threads += more;
+            more
+        };
+        for _ in 0..more {
+            // as deep as the main thread may go (8 MiB on Linux; Windows gives it 1). One that cannot be made leaves its jobs to the
+            // others, and to this thread
+            let _ = std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(scope, || self.work());
+        }
+    }
+
+    /// The build itself is read (or refused): the readings that it asks for are added.
+    fn built(&self, generics: bool, asked: Vec<String>) {
+        let mut jobs = self.lock();
+        if generics {
+            jobs.add(Unbuilt::Generics);
+        }
+        asked.iter().for_each(|p| jobs.add(Unbuilt::Turned(p.clone())));
+        jobs.asked = Some((generics, asked));
+        jobs.built = true;
+        self.changed.notify_all();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Jobs> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reads what is waiting until nothing is and nothing more can come.
+    fn work(&self) {
+        crate::files::read_from(Some(self.texts.clone()));
+        let mut jobs = self.lock();
+        loop {
+            let Some(job) = jobs.waiting.pop() else {
+                if jobs.built && jobs.running == 0 {
+                    break;
+                }
+                jobs = self.changed.wait(jobs).unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            };
+            jobs.running += 1;
+            drop(jobs);
+            let read = apart(self.entries, self.modules, self.export_all, &job);
+            jobs = self.lock();
+            jobs.running -= 1;
+            read.1.iter().for_each(|p| jobs.add(Unbuilt::Turned(p.clone())));
+            jobs.made.insert(job, read);
+            self.changed.notify_all();
+        }
+        drop(jobs);
+        crate::files::read_from(None);
+    }
+
+    /// What [check_unbuilt] tells, from what was read: what each reading found wrong is added to [told] in its order there.
+    fn tell(&self, told: &mut Told) {
+        let jobs = self.lock();
+        let Some((generics, asked)) = &jobs.asked else { return };
+        let mut asked: std::collections::BTreeSet<String> = asked.iter().cloned().collect();
+        // every reading that check_unbuilt makes was made
+        if *generics && let Some((done, more)) = jobs.made.get(&Unbuilt::Generics) {
+            tell(told, &Unbuilt::Generics, done);
+            asked.extend(more.iter().cloned());
+        }
+        let mut done = std::collections::BTreeSet::new();
+        while let Some(part) = asked.iter().find(|p| !done.contains(*p)).cloned() {
+            done.insert(part.clone());
+            let job = Unbuilt::Turned(part);
+            if let Some((read, more)) = jobs.made.get(&job) {
+                tell(told, &job, read);
+                asked.extend(more.iter().cloned());
+            }
+        }
+    }
+}
+
+/// The first [a] or [b] of [bytes] at [from] or after it: eight bytes at a time.
+fn next_of(bytes: &[u8], mut from: usize, a: u8, b: u8) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let has = |x: u64, c: u8| {
+        let v = x ^ (ONES * u64::from(c));
+        v.wrapping_sub(ONES) & !v & HIGH
+    };
+    while from + 8 <= bytes.len() {
+        let x = u64::from_le_bytes(bytes[from..from + 8].try_into().expect("eight bytes"));
+        let marks = has(x, a) | has(x, b);
+        if marks != 0 {
+            return Some(from + (marks.trailing_zeros() / 8) as usize);
+        }
+        from += 8;
+    }
+    bytes[from.min(bytes.len())..].iter().position(|&c| c == a || c == b).map(|n| from + n)
+}
+
+/// What the texts show of the readings of [check_unbuilt], before anything is read: whether some file has a generic of its top (a
+/// class, function, interface or type with `<` after its name), and the features and bools that it may ask about. A guess: what is
+/// guessed and not asked is read and not looked at, and what is asked and not guessed is read once it is.
+fn foreseen(texts: &crate::files::Texts) -> (bool, std::collections::BTreeSet<String>) {
+    let mut generics = false;
+    let mut parts = std::collections::BTreeSet::new();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    for text in texts.values() {
+        let bytes = text.as_bytes();
+        let name = |from: usize| {
+            let end = bytes[from..].iter().position(|&c| !(word(c) || c == b'-')).map_or(bytes.len(), |n| from + n);
+            &text[from..end]
+        };
+        // one pass over the two marks that all of these have: `$wts.`, and `<`
+        let mut at = 0;
+        while let Some(found) = next_of(bytes, at, b'$', b'<') {
+            at = found + 1;
+            let at = found;
+            let rest = &text[at..];
+            if let Some(feature) = rest.strip_prefix("$wts.feature.") {
+                parts.insert(name(at + rest.len() - feature.len()).to_string());
+            } else if let Some(define) = rest.strip_prefix("$wts.define.") {
+                parts.insert(format!("define.{}", name(at + rest.len() - define.len())));
+            } else if let Some(said) = rest.strip_prefix("<\"").filter(|_| text[..at].ends_with("When") || text[..at].ends_with("Unless")) {
+                for part in said.split('"').next().unwrap_or_default().split('&') {
+                    let part = part.trim().trim_start_matches('!');
+                    parts.insert(part.strip_prefix("feature.").unwrap_or(part).to_string());
+                }
+            } else if !generics && bytes[at] == b'<' {
+                // `class Name<`, `function name<`, `interface Name<`, `type Name<`
+                let before = text[..at].trim_end();
+                let named = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                let keyword = |k: &&str| named.trim_end().strip_suffix(*k).is_some_and(|b| b.bytes().last().is_none_or(|c| !word(c)));
+                generics = named.len() < before.len() && named.ends_with(char::is_whitespace) && ["class", "function", "interface", "type"].iter().any(keyword);
+            }
+        }
+    }
+    (generics, parts)
+}
+
+/// What the readings of one build found wrong, each place once, in the order they found it.
+#[derive(Default)]
+pub struct Told {
+    said: Vec<String>,
+    places: HashSet<String>,
+    /// Those that were not shown, of a reading that found more than it shows (Compiler::all_told).
+    hidden: usize,
+}
+
+impl Told {
+    /// What a reading refused with: a refusal a line, a line without a place belonging to the one before it; [after] is put after
+    /// each.
+    pub fn add(&mut self, text: &str, after: Option<&str>) {
+        let mut each: Vec<(Option<&str>, String)> = Vec::new();
+        for line in text.lines() {
+            if let Some(n) = line.strip_prefix("and ").and_then(|n| n.strip_suffix(" more")).and_then(|n| n.parse::<usize>().ok()) {
+                self.hidden += n;
+                continue;
+            }
+            match (place_of(line), each.last_mut()) {
+                (None, Some(last)) => last.1 += &format!("\n{line}"),
+                (place, _) => each.push((place, line.to_string())),
+            }
+        }
+        for (place, mut one) in each {
+            if place.is_some_and(|p| !self.places.insert(p.to_string())) || self.said.contains(&one) {
+                continue;
+            }
+            one += after.unwrap_or_default();
+            self.said.push(one);
+        }
+    }
+
+    pub fn result(mut self) -> Res<()> {
+        if self.said.is_empty() {
+            return Ok(());
+        }
+        let more = self.said.len().saturating_sub(MOST) + self.hidden;
+        self.said.truncate(MOST);
+        let mut text = self.said.join("\n");
+        if more > 0 {
+            text += &format!("\nand {more} more");
+        }
+        Err(text)
+    }
+}
+
+/// How many refusals are told at most: those after them are counted.
+const MOST: usize = 20;
+
+/// `file:line:col` of a refusal (source.rs), where it has one.
+fn place_of(line: &str) -> Option<&str> {
+    line.match_indices(": ").map(|(end, _)| &line[..end]).find(|place| {
+        let mut parts = place.rsplitn(3, ':');
+        let (column, row) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        parts.next().is_some() && !column.is_empty() && !row.is_empty() && column.bytes().chain(row.bytes()).all(|b| b.is_ascii_digit())
+    })
 }
 
 /// Every file that goes into the module of [entries].
@@ -510,48 +880,51 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         places: false,
         types: TypeTables::default(),
         classes: Vec::new(),
-        class_ids: HashMap::new(),
+        class_ids: HashMap::default(),
         interfaces: Vec::new(),
-        interface_ids: HashMap::new(),
+        interface_ids: HashMap::default(),
         order: Vec::new(),
         functions: Vec::new(),
-        function_ids: HashMap::new(),
+        function_ids: HashMap::default(),
         globals: Vec::new(),
-        global_ids: HashMap::new(),
-        enums: HashSet::new(),
-        constants: HashMap::new(),
+        global_ids: HashMap::default(),
+        enums: HashSet::default(),
+        constants: HashMap::default(),
         memories: Vec::new(),
-        full: HashSet::new(),
+        full: HashSet::default(),
         awaiting: Vec::new(),
-        templates: HashMap::new(),
+        templates: HashMap::default(),
         aliases: crate::alias::Aliases::default(),
-        inferred: HashMap::new(),
+        inferred: HashMap::default(),
         errors: Vec::new(),
+        recovering: false,
+        poisoned: HashSet::default(),
+        early: Vec::new(),
         env: Env::default(),
         sealed: false,
         constraints: Vec::new(),
         linked: false,
-        check_names: std::collections::HashSet::new(),
+        check_names: crate::fx::HashSet::default(),
         depth: 0,
         cells,
-        splits: HashMap::new(),
+        splits: HashMap::default(),
         frames: Vec::new(),
         closures: Vec::new(),
         closure_types: Vec::new(),
         closure_names: Vec::new(),
         fn_spans: Vec::new(),
         fn_flows: Default::default(),
-        fn_roots: HashSet::new(),
+        fn_roots: HashSet::default(),
         fn_keep: Vec::new(),
         type_depth: 0,
-        hinted: HashMap::new(),
+        hinted: HashMap::default(),
         counted: None,
         count: None,
         looks: false,
-        shapes: HashSet::new(),
-        callee_args: HashMap::new(),
-        wrapped: HashSet::new(),
-        function_types: HashMap::new(),
+        shapes: HashSet::default(),
+        callee_args: HashMap::default(),
+        wrapped: HashSet::default(),
+        function_types: HashMap::default(),
         strings: Strings::default(),
         sites: Vec::new(),
         throws: false,
@@ -563,11 +936,11 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         assigned: None,
         whens: crate::features::Whens::default(),
         sound: Rc::default(),
-        unwritten: HashSet::new(),
+        unwritten: HashSet::default(),
         asked_sites: Vec::new(),
         copies,
         missing: Vec::new(),
-        methods_of: HashMap::new(),
+        methods_of: HashMap::default(),
         hints: None,
         hinted_spans: Vec::new(),
         module: crate::module::Module::default(),
@@ -576,35 +949,42 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         finds: Default::default(),
     };
     let done = up_to_classes(&mut compiler, loaded, modules).and_then(|()| then(&mut compiler));
+    // what was found wrong before anything was translated, where what was made of the classes did not tell it (a tool of its own)
+    let done = match done {
+        _ if compiler.errors.is_empty() => done,
+        Ok(_) => compiler.all_told().and(done),
+        Err(message) => Err(compiler.or_told(|_| Err(message)).err().unwrap_or_default()),
+    };
     (done, compiler.missing)
 }
 
+/// Up to the classes. What the reading of the text alone finds wrong (sound.rs, fields.rs, enums.rs) is all told, each in its own
+/// function, and the build goes on to find what else is; what is wrong with the declarations themselves stops it there.
 fn up_to_classes(compiler: &mut Compiler, loaded: &Loaded, modules: &ModuleTable) -> Res<()> {
     compiler.sound = loaded.sound.get_or_init(|| Rc::new(crate::sound::scan(loaded.programs()))).clone();
-    if let Some((at, message)) = compiler.sound.errors.first().cloned() {
-        return compiler.fail(at, message);
+    let sound = compiler.sound.clone();
+    compiler.found_early(&sound.errors);
+    // a declaration with the compiler's own name is not read on
+    if sound.errors.iter().any(|e| e.1.ends_with(crate::sound::RESERVED)) {
+        return compiler.all_told();
     }
-    compiler.name_all()?;
-    compiler.find_copies()?;
-    compiler.declare_all()?;
+    compiler.or_told(|c| c.name_all())?;
+    compiler.or_told(|c| c.find_copies())?;
+    compiler.or_told(|c| c.declare_all())?;
     // after the types of the fields, which say more of a field that is wrong
-    if let Some((at, message)) = loaded.fields.get_or_init(|| crate::fields::scan(loaded.programs())).first().cloned() {
-        return compiler.fail(at, message);
-    }
-    if let Some((at, message)) = loaded.enums.get_or_init(|| crate::enums::scan(loaded.programs())).first().cloned() {
-        return compiler.fail(at, message);
-    }
-    compiler.mark_wide()?;
+    compiler.found_early(loaded.fields.get_or_init(|| crate::fields::scan(loaded.programs())));
+    compiler.found_early(loaded.enums.get_or_init(|| crate::enums::scan(loaded.programs())));
+    compiler.or_told(|c| c.mark_wide())?;
     compiler.mark_plain();
-    compiler.check_supers()?;
-    compiler.mark_shared(&modules.2)?;
-    compiler.link_classes()?;
-    compiler.check_access_below()?;
+    compiler.or_told(|c| c.check_supers())?;
+    compiler.or_told(|c| c.mark_shared(&modules.2))?;
+    compiler.or_told(|c| c.link_classes())?;
+    compiler.or_told(|c| c.check_access_below())?;
     compiler.linked = true;
     for c in std::mem::take(&mut compiler.constraints) {
-        compiler.check_constraint_now(&c)?;
+        compiler.or_told(|compiler| compiler.check_constraint_now(&c))?;
     }
-    compiler.check_foreign()?;
+    compiler.or_told(|c| c.check_foreign())?;
     compiler.mark_untaken();
     Ok(())
 }
@@ -629,21 +1009,118 @@ impl<'a> Compiler<'a> {
         match done {
             Ok(done) => Some(done),
             Err(message) => {
-                if !self.errors.contains(&message) {
+                if !self.errors.contains(&message) && !self.is_twin(&message) {
                     self.errors.push(message);
                 }
-                self.frames.clear();
-                self.guards.clear();
-                self.awaiting.clear();
-                self.module.caught.clear();
+                self.reset();
                 None
+            }
+        }
+    }
+
+    /// What is left of a function that failed: gone.
+    fn reset(&mut self) {
+        self.frames.clear();
+        self.guards.clear();
+        self.awaiting.clear();
+        self.module.caught.clear();
+    }
+
+    /// One function, method or constructor whose declaration is at [at], read by [read]; what is wrong in it is kept, and None.
+    /// Where it fails, it is read again with each statement that is refused told and passed over, so that all that is wrong in it is
+    /// told at once, what was met first first. Where something was found wrong in it before anything was translated, it is read so
+    /// from the start, and what its statements that have that in them are refused for is not told: it may be the same thing again.
+    pub fn unit<T>(&mut self, at: Span, mut read: impl FnMut(&mut Self) -> Res<T>) -> Option<T> {
+        if self.is_early(at) {
+            let recovering = std::mem::replace(&mut self.recovering, true);
+            let done = read(self);
+            self.recovering = recovering;
+            // where the function itself is refused (not one of its statements), what was found before stands for it
+            return done.map_err(|_| self.reset()).ok();
+        }
+        let (mark, guards, awaiting, missing) = (self.errors.len(), self.guards.clone(), self.awaiting.clone(), self.missing.len());
+        let first = match read(self) {
+            // a copy of a class that was missing: the files are read again with it, and what is wrong is found then
+            Err(first) if TELL_ALL.load(Relaxed) && self.hints.is_none() && !self.recovering && self.missing.len() == missing && !self.is_twin(&first) => first,
+            done => return self.keep(done),
+        };
+        self.keep::<()>(Err(first.clone()));
+        (self.guards, self.awaiting, self.recovering) = (guards, awaiting, true);
+        let again = read(self);
+        self.recovering = false;
+        // what reading again finds missing is not asked for: the copies, and so the module, are those of the build as it was
+        self.missing.truncate(missing);
+        self.keep(again);
+        // what was met first stays first, also where reading again says it another way
+        let more: Vec<_> = self.errors.drain(mark..).filter(|e| *e != first).collect();
+        self.errors.push(first);
+        self.errors.extend(more);
+        None
+    }
+
+    /// Something was found wrong in the text at [at] before anything was translated.
+    pub fn is_early(&self, at: Span) -> bool {
+        !self.early.is_empty() && at.end > at.start && self.early.iter().any(|e| at.start <= e.start && e.start < at.end)
+    }
+
+    /// A refusal of a declaration (a function, a member of a class, a statement of the top) in which something was found wrong before
+    /// anything was translated: it may be the same thing again, said another way (`next: P = null`, and then the null of its value).
+    fn is_twin(&self, refusal: &str) -> bool {
+        if self.early.is_empty() {
+            return false;
+        }
+        let Some(at) = self.src.offset_of(refusal).and_then(|at| self.declaration_of(at)) else { return false };
+        self.early.iter().any(|e| at.start <= e.start && e.start < at.end)
+    }
+
+    /// The declaration that the place [at] is in: a member of a class, or a statement of the top of its file.
+    fn declaration_of(&self, at: u32) -> Option<Span> {
+        use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind, Statement};
+        use oxc_span::GetSpan;
+        let within = |s: Span| s.start <= at && at < s.end;
+        let top = self.files.iter().flat_map(|f| f.program.body.iter()).find(|s| within(s.span()))?;
+        let class = match top {
+            Statement::ClassDeclaration(c) => Some(c),
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::ClassDeclaration(c) => Some(c),
+                _ => None,
+            },
+            Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                ExportDefaultDeclarationKind::ClassDeclaration(c) => Some(c),
+                _ => None,
+            },
+            _ => None,
+        };
+        Some(class.and_then(|c| c.body.body.iter().map(|m| m.span()).find(|s| within(*s))).unwrap_or(top.span()))
+    }
+
+    /// What the reading of the text found wrong before anything is translated: told, and kept where it is (Compiler::unit).
+    fn found_early(&mut self, found: &[(Span, String)]) {
+        for (at, message) in found {
+            let told = format!("{}: {message}", self.src.place(*at));
+            if !self.errors.contains(&told) {
+                self.errors.push(told);
+                self.early.push(*at);
+            }
+        }
+    }
+
+    /// A step that stops the build where it fails: then what is wrong, with what was found before it.
+    fn or_told(&mut self, step: impl FnOnce(&mut Self) -> Res<()>) -> Res<()> {
+        match step(self) {
+            Ok(()) => Ok(()),
+            Err(message) if self.errors.is_empty() => Err(message),
+            Err(message) => {
+                if !self.errors.contains(&message) && !self.is_twin(&message) {
+                    self.errors.push(message);
+                }
+                self.all_told()
             }
         }
     }
 
     /// All that is wrong, one a line, in the order it was met.
     pub fn all_told(&mut self) -> Res<()> {
-        const MOST: usize = 20;
         if self.errors.is_empty() {
             return Ok(());
         }
@@ -734,5 +1211,23 @@ impl<'a> Compiler<'a> {
         let why = Self::why_not(to, from);
         let (from, to) = (self.types.show(from), self.types.show(to));
         self.fail(at, format!("{from} given where {to} is needed{why}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn foreseen() {
+        let texts = |t: &str| std::sync::Arc::new([(std::path::PathBuf::from("a.wts"), t.to_string())].into_iter().collect());
+        let source = "class A { x: When<\"feature.threads&!define.TRACE\", i32> = 0; }\nif ($wts.feature.multiMemory && $wts.define.FAST) {}\n";
+        let (generics, parts) = super::foreseen(&texts(&format!("{source}function f(a: i32): bool {{ return a < 3; }}")));
+        assert!(!generics);
+        assert_eq!(parts.into_iter().collect::<Vec<_>>(), ["define.FAST", "define.TRACE", "multiMemory", "threads"]);
+        for generic in ["class List<T> {}", "export function largest <T>(a: T): T { return a; }", "interface Box<T> {}", "type Pair<A, B> = A;"] {
+            assert!(super::foreseen(&texts(generic)).0, "{generic}");
+        }
+        for not in ["a.get<T>()", "const typed = x < y;", "subclass<T>", "let b = new List<i32>(0);"] {
+            assert!(!super::foreseen(&texts(not)).0, "{not}");
+        }
     }
 }

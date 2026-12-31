@@ -23,12 +23,12 @@
 //! drawn from the name of the class (`mark_of`). The group is another than that of any class without it, so the type is; an object has
 //! not a byte more, and a module that declares a class of that name and composition `@distinct` too has the same type.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_span::Span;
 
 use crate::compiler::Compiler;
+use crate::fx::HashMap;
 use crate::source::Res;
 use crate::types::{ClassId, ClassRef, Type};
 
@@ -287,7 +287,7 @@ impl<'a> Compiler<'a> {
         let mut alone = Vec::new();
         self.numbered_types(&mut lines, &mut alone);
         let canon = arrange(&alone, &lines).1;
-        let mut first: HashMap<&str, ClassId> = HashMap::new();
+        let mut first: HashMap<&str, ClassId> = HashMap::default();
         let mut by_name: Vec<ClassId> = (0..self.classes.len()).collect();
         by_name.sort_by(|&a, &b| self.classes[a].me.name.cmp(&self.classes[b].me.name));
         let mut same: Vec<ClassId> = (0..self.classes.len()).collect();

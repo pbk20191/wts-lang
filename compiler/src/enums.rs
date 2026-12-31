@@ -5,13 +5,13 @@
 //! A number written out goes with any enum, as in TypeScript. What is not known to be of an enum is not held against one.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 
+use crate::fx::{HashMap, HashSet};
 use crate::syntax::strip;
 
 /// What a member of a class is: of the one enum, or not (None: of none, or of two).
@@ -185,7 +185,7 @@ fn text(e: &Expression) -> String {
 
 impl<'a> Visit<'a> for Scan<'_> {
     fn enter_scope(&mut self, _: ScopeFlags, _: &Cell<Option<ScopeId>>) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
 
     fn leave_scope(&mut self) {

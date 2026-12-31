@@ -4,13 +4,13 @@
 //! has one is cut in two after the statement that sets the last: the part before is written into `$C.new`, ahead of `struct.new`;
 //! the rest is `$C.constructor`. Of `this` the first part may only set fields.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 
 use crate::compiler::{Compiler, Local, Param, Value};
+use crate::fx::HashMap;
 use crate::source::Res;
 use crate::syntax::{Member, Place, is_constant, member, single_name, strip};
 use crate::types::{ClassId, ClassRef, Type};

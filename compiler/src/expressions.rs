@@ -215,10 +215,10 @@ impl<'a> Compiler<'a> {
     /// As it is written: 0.0 is an f64, 0 an i32 where nothing says more.
     fn number(&self, n: &'a NumericLiteral<'a>, want: Option<&Type>, negative: bool) -> Res<Value> {
         let text = digits_of(self.src.text_of(n.span));
-        let lower = text.to_ascii_lowercase();
+        let hex = text.starts_with("0x") || text.starts_with("0X");
         let ty = match want {
             Some(t) if t.is_number() => t.clone(),
-            _ if !lower.starts_with("0x") && lower.contains(['.', 'e']) => Type::F64,
+            _ if !hex && text.contains(['.', 'e', 'E']) => Type::F64,
             _ => Type::I32,
         };
         let minus = if negative { "-" } else { "" };

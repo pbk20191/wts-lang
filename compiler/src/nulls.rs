@@ -14,13 +14,12 @@
 //! `wtsc nulls <sources> [--write]` reads a program that was written before this rule (TypeScript knows more of the flow than is
 //! said above) and writes `!` where a value that may be null is given where null is not taken.
 
-use std::collections::HashSet;
-
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 
 use crate::compiler::{Compiler, Value};
+use crate::fx::HashSet;
 use crate::source::Res;
 use crate::syntax::{member, strip};
 use crate::types::Type;
