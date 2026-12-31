@@ -16,7 +16,7 @@ core!(meta = "../../compiler/src/meta.rs" access = "../../compiler/src/access.rs
     places = "../../compiler/src/places.rs" source = "../../compiler/src/source.rs" statements = "../../compiler/src/statements.rs"
     strings = "../../compiler/src/strings.rs" syntax = "../../compiler/src/syntax.rs" types = "../../compiler/src/types.rs"
     tuning = "../../compiler/src/tuning.rs" vectorize = "../../compiler/src/vectorize.rs" variables = "../../compiler/src/variables.rs" views = "../../compiler/src/views.rs"
-    features = "../../compiler/src/features.rs" sound = "../../compiler/src/sound.rs" shared = "../../compiler/src/shared.rs"
+    features = "../../compiler/src/features.rs" fields = "../../compiler/src/fields.rs" sound = "../../compiler/src/sound.rs" shared = "../../compiler/src/shared.rs"
     simd = "../../compiler/src/simd.rs" untaken = "../../compiler/src/untaken.rs" vobject = "../../compiler/src/vobject.rs" foreign = "../../compiler/src/foreign.rs");
 mod files {
     include!(concat!(env!("OUT_DIR"), "/files.rs"));

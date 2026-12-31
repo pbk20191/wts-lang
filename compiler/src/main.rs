@@ -23,6 +23,7 @@ mod emit;
 mod expressions;
 mod failure;
 mod features;
+mod fields;
 mod untaken;
 mod files;
 mod foreign;
