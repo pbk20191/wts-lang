@@ -28,7 +28,7 @@ pub struct Constraint<'a> {
     said: &'a TSType<'a>,
     ty: Type,
     env: Env<'a>,
-    at: Span,
+    pub at: Span,
 }
 
 #[derive(Clone, Copy)]

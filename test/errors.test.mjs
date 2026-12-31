@@ -1,5 +1,5 @@
-// All that is wrong with a source, told at once: each function, each statement in it, each variable at the top, what is read off the
-// text before anything is translated, a generic with no copy and the side of a condition the build does not take. What is met first
+// All that is wrong with a source, told at once: each declaration, each function, each statement in it, each variable at the top, what
+// is read off the text before anything is translated, a generic with no copy and the side of a condition the build does not take. What is met first
 // is told first, as when the compiler stopped there; what a refusal brings after it (a variable that was not declared, the same null
 // said twice) is not told; at most 20 are, and how many more there are.
 import assert from 'node:assert/strict';
@@ -93,9 +93,87 @@ lang('errors: what is read off the text before the translation is all told, and 
     '12:10: i32 + string: both sides are i32 or both f64 (f64(x) and i32(x) change one)',
     '15:39: zz is not a variable of this file',
   ]);
-  // a parameter whose default is null: once, not again where the declaration is read (which stops the build there)
+  // a parameter whose default is null: once, not again where the declaration is read
   assert.deepEqual(told('early_default', 'class P {} function g(p: P = null): void {}\nexport function f(): i32 { return "s"; }'), [
     '1:23: null given where the type does not say `| null`',
+    '2:28: string returned where i32 is needed',
+  ]);
+});
+
+lang('errors: a declaration that is refused does not stop the build; what names it is not refused again', () => {
+  assert.deepEqual(told('declarations', [
+    '@open class A extends VObject { n: i32 = 1; }',
+    'class B extends Nope { w: i32 = 2; }',
+    'class C extends B { x: i32 = 3; }',
+    'class D extends VObject {',
+    '  v: number = 0;',
+    '  [k: string]: i32;',
+    '  constructor(a: number) { super(); }',
+    '  get(i: i32): i32 { return this.v + i; }',
+    '  at(i: i32): i32 { return i; }',
+    '}',
+    'function g(s: number): i32 { return 1; }',
+    'interface S { area(): number; }',
+    'export function f(a: A | null, d: D): i32 {',
+    '  if (!(a instanceof C)) return -1;',
+    '  const e = new D(1);',
+    '  let x = g(2) + d[0] + d.get(1);',
+    '  return a.x;',
+    '}',
+    'export function h(): i32 { return "t"; }',
+  ].join('\n')), [
+    '2:17: Nope is not a class of this file',
+    '3:17: B is not open: write @open class B',
+    '5:6: `number` is not in the subset: i32 or f64',
+    '6:3: a class is indexed by an i32: [i: i32]: T',
+    '7:18: `number` is not in the subset: i32 or f64',
+    '11:15: `number` is not in the subset: i32 or f64',
+    '12:23: `number` is not in the subset: i32 or f64',
+    '19:28: string returned where i32 is needed',
+  ]);
+  // a field whose type is refused is not told again as one that has no value
+  assert.deepEqual(told('declarations_field', 'class P extends VObject { x: number; constructor() { super(); } }\nexport function f(): i32 { return "s"; }'), [
+    '1:30: `number` is not in the subset: i32 or f64',
+    '2:28: string returned where i32 is needed',
+  ]);
+});
+
+lang('errors: what is wrong with how the classes go together does not stop the build either', () => {
+  assert.deepEqual(told('linking', [
+    '@open class A extends VObject {',
+    '  n: i32 = 1;',
+    '  @open m(): i32 { return 1; }',
+    '  @open k(x: i32): i32 { return x; }',
+    '}',
+    'class B extends A {',
+    '  n: i32 = 2;',
+    '  p: i32 = 1;',
+    '  m(): i32 { return 2; }',
+    '  override k(x: f64): i32 { return 1; }',
+    '  override z(): i32 { return 3; }',
+    '}',
+    'abstract class S extends VObject { abstract area(): f64; }',
+    'class Q extends S { }',
+    'interface I { size(): i32; }',
+    '@open class R extends VObject implements I { size(): f64 { return 1.0; } }',
+    'class R2 extends R { }',
+    'export function f(b: B): i32 { return b.m() + b.k(1) + b.n; }',
+    'export function g(): i32 { const q = new Q(); const i: I = new R2(); return "s"; }',
+    'export function h(): i32 { return "t"; }',
+  ].join('\n')), [
+    '6:1: B: n is a field of A already',
+    '9:3: B.m is a method of a base too: it says override',
+    '10:3: B.k has other types than A.k: an override has the same',
+    '11:3: B.z says override, and no base of B has a z',
+    '16:46: R.size has other types than I.size: it has the same',
+    '14:1: Q has no method area, which the abstract class S asks for',
+    '19:70: string returned where i32 is needed',
+    '20:28: string returned where i32 is needed',
+  ]);
+  // a class that extends one whose constructor is refused: its super(..) is not refused again
+  assert.deepEqual(told('linking_super', '@open class M extends VObject { constructor(private z: i32) { super(); } }\nclass L extends M { constructor(n: i32) { super(n); } }\nexport function f(): i32 { return "s"; }'), [
+    '1:45: a field is declared in the class, and what is kept is seen: z: T; constructor(z: T) { this.z = z; }',
+    '3:28: string returned where i32 is needed',
   ]);
 });
 

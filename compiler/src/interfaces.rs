@@ -202,12 +202,24 @@ impl<'a> Compiler<'a> {
             for i in 0..self.interfaces.len() {
                 let named = self.classes[class].implements.iter().any(|&own| self.is_interface_under(own, i));
                 if named {
+                    // what is refused is told (Compiler::declared): the class does not stand for the interface where it is refused
+                    let (decl, me) = (self.classes[class].decl, self.classes[class].decl.id.as_ref().map(|id| id.name.as_str()));
                     if self.classes[class].plain {
                         let (mine, theirs) = (self.classes[class].me.name.clone(), self.interfaces[i].me.name.clone());
-                        self.needs_base(class, self.classes[class].decl.span, format!("{mine} implements {theirs}"))?;
+                        let done = self.needs_base(class, self.classes[class].decl.span, format!("{mine} implements {theirs}"));
+                        self.declared(done, me.as_slice(), decl.span)?;
                     }
+                    let mut refused = false;
                     for asked in self.interfaces[i].methods.clone() {
-                        self.link_asked(class, i, &asked)?;
+                        let done = self.link_asked(class, i, &asked);
+                        refused |= done.is_err();
+                        let names: Vec<_> = me.into_iter().chain([asked.name]).collect();
+                        self.declared(done, &names, decl.span)?;
+                    }
+                    // a class that does not have what the interface asks for does not stand for it
+                    if refused {
+                        let under: Vec<_> = self.classes[class].implements.iter().copied().filter(|&own| self.is_interface_under(own, i)).collect();
+                        self.classes[class].implements.retain(|own| !under.contains(own));
                     }
                 }
             }
