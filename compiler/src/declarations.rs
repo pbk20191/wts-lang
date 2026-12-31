@@ -76,11 +76,28 @@ impl<'a> Compiler<'a> {
             if self.functions[f].generic {
                 self.env = self.functions[f].env.clone();
                 let decl = self.functions[f].decl;
-                self.functions[f].params = self.params(&decl.params)?;
-                self.functions[f].ret = self.function_result(decl, decl.span)?;
+                let done = self.params(&decl.params).and_then(|params| Ok((params, self.function_result(decl, decl.span)?)));
+                match done {
+                    Ok((params, ret)) => (self.functions[f].params, self.functions[f].ret) = (params, ret),
+                    Err(e) => {
+                        let name = decl.id.as_ref().map(|id| id.name.as_str());
+                        self.declared(Err(e), name.as_slice(), decl.span)?;
+                    }
+                }
             }
         }
         self.env = Env::default();
+        // a class below one whose base was refused is not what it says either
+        if !self.broken.is_empty() {
+            for class in 0..self.classes.len() {
+                let named = |c: ClassId| self.classes[c].decl.id.as_ref().map(|id| id.name.as_str());
+                if named(class).is_some_and(|n| !self.broken.contains(n)) && self.bases(class).skip(1).any(|b| named(b).is_some_and(|n| self.broken.contains(n))) {
+                    let (name, at) = (named(class).expect("named"), self.classes[class].decl.span);
+                    self.broken.insert(name);
+                    self.broken_at.push(at);
+                }
+            }
+        }
         self.check_exports()
     }
 
@@ -107,6 +124,7 @@ impl<'a> Compiler<'a> {
         }
         self.check_distinct(program)?;
         self.check_hints(program)?;
+        // each declaration on its own: one that is refused is told, and the next is read (Compiler::declared)
         for s in &program.body {
             match top(s) {
                 Top::Class { decl, .. } => {
@@ -121,23 +139,32 @@ impl<'a> Compiler<'a> {
                 Top::Interface { decl, .. } => {
                     for id in 0..self.interfaces.len() {
                         if std::ptr::eq(self.interfaces[id].decl, decl) {
-                            self.declare_interface(id)?;
+                            let done = self.declare_interface(id);
+                            self.declared(done, &[decl.id.name.as_str()], decl.span)?;
                         }
                     }
                 }
                 Top::Function { decl, span, exported } => {
                     if decl.type_parameters.is_none() {
-                        self.declare_function(decl, span, exported)?;
+                        let done = self.declare_function(decl, span, exported);
+                        self.declared(done, decl.id.as_ref().map(|id| id.name.as_str()).as_slice(), span)?;
                     }
                 }
                 Top::Variables { decl, .. } if decl.declare => {
-                    if !self.outside_thing(decl, s.span())? && !self.foreign_global(decl, s.span())? {
-                        self.declare_memory(decl, s.span())?;
-                    }
+                    let done = (|| {
+                        if !self.outside_thing(decl, s.span())? && !self.foreign_global(decl, s.span())? {
+                            self.declare_memory(decl, s.span())?;
+                        }
+                        Ok(())
+                    })();
+                    self.declared(done, &bound(decl), s.span())?;
                 }
-                Top::Variables { decl, .. } => self.declare_globals(decl)?,
+                Top::Variables { decl, .. } => {
+                    let done = self.declare_globals(decl);
+                    self.declared(done, &bound(decl), s.span())?;
+                }
                 Top::Alias { .. } | Top::Enum { .. } | Top::Names | Top::Empty => {}
-                Top::Other(span) => return self.fail(span, TOP),
+                Top::Other(span) => self.declared(self.fail(span, TOP), &[], span)?,
             }
         }
         Ok(())
@@ -250,40 +277,71 @@ impl<'a> Compiler<'a> {
                 self.classes[class].under_base = true;
                 return self.declare_members(class);
             }
-            let base = self.class_named(name, h.type_arguments.as_deref(), at)?;
-            let Some(id) = base else { return self.fail(at, format!("{name} is not a class of this file")) };
-            if self.classes[id].view.is_some() {
-                return self.fail(at, format!("{name} is a view, an address: it is no base"));
+            let base = (|| {
+                let base = self.class_named(name, h.type_arguments.as_deref(), at)?;
+                let Some(id) = base else { return self.fail(at, format!("{name} is not a class of this file")) };
+                if self.classes[id].view.is_some() {
+                    return self.fail(at, format!("{name} is a view, an address: it is no base"));
+                }
+                self.extends_open(id, at)?;
+                Ok(base)
+            })();
+            match base {
+                Ok(base) => self.classes[class].base = base,
+                // a class whose base is refused: nothing of it is told after this, nor what names it
+                Err(e) => {
+                    let me = decl.id.as_ref().map(|id| id.name.as_str());
+                    return self.declared(Err(e), me.as_slice(), decl.span);
+                }
             }
-            self.extends_open(id, at)?;
-            self.classes[class].base = base;
         }
         self.declare_members(class)
     }
 
     fn declare_members(&mut self, class: ClassId) -> Res<()> {
         let decl = self.classes[class].decl;
-        self.declare_implements(class)?;
+        let me = decl.id.as_ref().map(|id| id.name.as_str());
+        let done = self.declare_implements(class);
+        self.declared(done, me.as_slice(), decl.span)?;
+        // each member on its own: one that is refused is told, and what names it later is not (Compiler::declared)
         for member in &decl.body.body {
-            if let Some(PropertyKey::PrivateIdentifier(id)) = member.property_key() {
-                return self.fail(id.span, format!("#{0}: a field of a struct is there for whoever holds the object. Write private {0}: TypeScript keeps others from it", id.name));
-            }
-            match member {
-                ClassElement::PropertyDefinition(p) => self.declare_field(class, p)?,
-                ClassElement::MethodDefinition(m) => self.declare_method(class, m)?,
-                ClassElement::TSIndexSignature(s) if !s.r#static && self.classes[class].index.is_none() => {
-                    if self.src.text_of(s.parameter.type_annotation.type_annotation.span()) != "i32" {
-                        return self.fail(s.span, "a class is indexed by an i32: [i: i32]: T");
-                    }
-                    self.classes[class].index = Some(s);
-                    if self.classes[class].view.is_some() {
-                        self.view_index(class, s)?;
-                    }
-                }
-                _ => return self.fail(member.span(), MEMBER),
-            }
+            let name = match (member, member.property_key()) {
+                // what is made with it: `new C(..)`
+                (ClassElement::MethodDefinition(m), _) if m.kind == MethodDefinitionKind::Constructor => me,
+                (_, Some(PropertyKey::StaticIdentifier(id))) => Some(id.name.as_str()),
+                // what is indexed by it: `o[i]` (statements.rs, Names)
+                (ClassElement::TSIndexSignature(_), _) => Some("[]"),
+                _ => None,
+            };
+            let done = self.declare_member(class, member);
+            self.declared(done, name.as_slice(), member.span())?;
         }
-        if self.classes[class].view.is_some() { self.check_view(class) } else { Ok(()) }
+        if self.classes[class].view.is_some() {
+            let done = self.check_view(class);
+            self.declared(done, me.as_slice(), decl.span)?;
+        }
+        Ok(())
+    }
+
+    fn declare_member(&mut self, class: ClassId, member: &'a ClassElement<'a>) -> Res<()> {
+        if let Some(PropertyKey::PrivateIdentifier(id)) = member.property_key() {
+            return self.fail(id.span, format!("#{0}: a field of a struct is there for whoever holds the object. Write private {0}: TypeScript keeps others from it", id.name));
+        }
+        match member {
+            ClassElement::PropertyDefinition(p) => self.declare_field(class, p),
+            ClassElement::MethodDefinition(m) => self.declare_method(class, m),
+            ClassElement::TSIndexSignature(s) if !s.r#static && self.classes[class].index.is_none() => {
+                if self.src.text_of(s.parameter.type_annotation.type_annotation.span()) != "i32" {
+                    return self.fail(s.span, "a class is indexed by an i32: [i: i32]: T");
+                }
+                self.classes[class].index = Some(s);
+                if self.classes[class].view.is_some() {
+                    self.view_index(class, s)?;
+                }
+                Ok(())
+            }
+            _ => self.fail(member.span(), MEMBER),
+        }
     }
 
     /// The name `C::x` of a static member.
@@ -646,4 +704,9 @@ impl<'a> Compiler<'a> {
         c.table = table;
         c.constructor_owner = if c.constructor.is_some() { Some(class) } else { owner };
     }
+}
+
+/// The names that a declaration of variables binds.
+fn bound<'a>(list: &'a VariableDeclaration<'a>) -> Vec<&'a str> {
+    list.declarations.iter().filter_map(|d| single_name(&d.id)).collect()
 }

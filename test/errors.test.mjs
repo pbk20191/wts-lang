@@ -1,5 +1,5 @@
-// All that is wrong with a source, told at once: each function, each statement in it, each variable at the top, what is read off the
-// text before anything is translated, a generic with no copy and the side of a condition the build does not take. What is met first
+// All that is wrong with a source, told at once: each declaration, each function, each statement in it, each variable at the top, what
+// is read off the text before anything is translated, a generic with no copy and the side of a condition the build does not take. What is met first
 // is told first, as when the compiler stopped there; what a refusal brings after it (a variable that was not declared, the same null
 // said twice) is not told; at most 20 are, and how many more there are.
 import assert from 'node:assert/strict';
@@ -93,9 +93,47 @@ lang('errors: what is read off the text before the translation is all told, and 
     '12:10: i32 + string: both sides are i32 or both f64 (f64(x) and i32(x) change one)',
     '15:39: zz is not a variable of this file',
   ]);
-  // a parameter whose default is null: once, not again where the declaration is read (which stops the build there)
+  // a parameter whose default is null: once, not again where the declaration is read
   assert.deepEqual(told('early_default', 'class P {} function g(p: P = null): void {}\nexport function f(): i32 { return "s"; }'), [
     '1:23: null given where the type does not say `| null`',
+    '2:28: string returned where i32 is needed',
+  ]);
+});
+
+lang('errors: a declaration that is refused does not stop the build; what names it is not refused again', () => {
+  assert.deepEqual(told('declarations', [
+    '@open class A extends VObject { n: i32 = 1; }',
+    'class B extends Nope { w: i32 = 2; }',
+    'class C extends B { x: i32 = 3; }',
+    'class D extends VObject {',
+    '  v: number = 0;',
+    '  [k: string]: i32;',
+    '  constructor(a: number) { super(); }',
+    '  get(i: i32): i32 { return this.v + i; }',
+    '  at(i: i32): i32 { return i; }',
+    '}',
+    'function g(s: number): i32 { return 1; }',
+    'interface S { area(): number; }',
+    'export function f(a: A | null, d: D): i32 {',
+    '  if (!(a instanceof C)) return -1;',
+    '  const e = new D(1);',
+    '  let x = g(2) + d[0] + d.get(1);',
+    '  return a.x;',
+    '}',
+    'export function h(): i32 { return "t"; }',
+  ].join('\n')), [
+    '2:17: Nope is not a class of this file',
+    '5:6: `number` is not in the subset: i32 or f64',
+    '6:3: a class is indexed by an i32: [i: i32]: T',
+    '7:18: `number` is not in the subset: i32 or f64',
+    '11:15: `number` is not in the subset: i32 or f64',
+    '12:23: `number` is not in the subset: i32 or f64',
+    '19:28: string returned where i32 is needed',
+  ]);
+  // a field whose type is refused is not told again as one that has no value
+  assert.deepEqual(told('declarations_field', 'class P extends VObject { x: number; constructor() { super(); } }\nexport function f(): i32 { return "s"; }'), [
+    '1:30: `number` is not in the subset: i32 or f64',
+    '2:28: string returned where i32 is needed',
   ]);
 });
 
