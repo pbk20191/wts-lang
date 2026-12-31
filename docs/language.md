@@ -656,6 +656,13 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   constructor, a generic, a constant) builds those that import it too. What one module throws another catches (the tag is in a module of
   what all share, `wts:rt`); an open method is called through the table, as an object may come from another module.
 
+  An interface has a table of its own in a build by modules, `$I.it`, a struct with a place for each of its methods. It is the same type in
+  every module, and no other interface's: a mark made from its file and its name stands beside it, as for `@distinct`. The table of a class
+  holds in `$it` the table of the one interface it implements, or those of all of them, and a call through an interface looks for its table
+  there (a test of the type of each, most often one). So a class of one module implements an interface of another, and either calls through
+  it. Where the program is built whole nothing of this changes: one struct for all the interfaces, and `call` where one function answers.
+  `typeId<C>()` of a class is a number made from its file and its name, the same in every module (and not its place in `--names`).
+
   | 37,352 lines in 11 folders (cloud, 4 cores, median of 5) | Time |
   |---|---|
   | built whole, without the cache | 0.16 s |
@@ -665,8 +672,7 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   | by modules joined, one body changed | 0.24 s (wasm-merge alone: 0.12 s) |
   | by modules to a folder, a signature changed | 0.24 s: the module and those that import it |
 
-  Not yet: an interface of one module that a class of another implements or that another calls through (refused where it is written: an
-  interface is of one module), `typeId<C>()` of a class, `--export-all`.
+  Not yet: `--export-all`.
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.
 
   ```json
@@ -749,7 +755,7 @@ the source map and the stack of an error that comes from the small module fit bo
   `@distinct` and `Closure<..>` are written and not found. A new rule of the language has to keep to it.
 - The optimiser may take traps away where it is told `--traps-never-happen`.
 - `bind-rust` and `link-rust` are tied to one version of rustc and are the least settled part.
-- An interface is of one module, also in a build by modules (section 22). A table of objects is not shared between modules.
+- An interface is of one module, but in a build by modules (section 22). A table of objects is not shared between modules.
 - The tests pass in Node 26 and Chrome 159 (V8) and in Firefox 162 (SpiderMonkey) on Windows, and in Node 26 and Safari 27.4 (JavaScriptCore) on macOS 27.4, 2026-12-31; those of the editor's server and of the debugger are for Node alone.
   `node test/tools/browser.mjs <chrome | firefox | safari>` runs them in a browser.
 - In Bun 1.5.0 (JavaScriptCore) they pass too, those of `memory64` with `BUN_JSC_useWasmMemory64=1`: it is off there. The stack of a trap has no places in the module, so a source

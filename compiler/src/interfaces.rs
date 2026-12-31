@@ -276,6 +276,10 @@ impl<'a> Compiler<'a> {
         }
         let slots: Vec<_> = self.interface_slots().map(|(name, m)| format!("(field ${name} (ref null $method.{}.t))", m.kind)).collect();
         let mut out = vec![format!("  (type $VObject.vt (sub (struct {IT})))"), "  (type $VObject (sub (struct (field $vt (ref $VObject.vt)))))".into()];
+        if self.units.is_some() {
+            out.extend(self.unit_interface_types());
+            return out;
+        }
         if !slots.is_empty() {
             out.push(format!("  (type $VObject.it (struct {}))", slots.join(" ")));
         }
@@ -342,6 +346,8 @@ impl<'a> Compiler<'a> {
             self.errors.push(e);
         }
         let code = match self.answers(interface, m.name).as_slice() {
+            // a build by modules: a class of another module may answer it (units.rs)
+            _ if self.units.is_some() => self.unit_interface_call(slot, m, object, args),
             [] => format!("(call_ref $method.{}.t {} {args} (ref.null nofunc))", m.kind, object.code),
             // settled when the module is whole: where no object of such a class is made, nothing answers (answered)
             [one] => {
