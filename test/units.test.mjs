@@ -213,3 +213,42 @@ export function idOfS(): i32 { return typeId<S>(); }
   assert.equal(built.joined.ids(), 1);
   assert.equal(built.apart.ids(), 1);
 });
+
+lang('--export-all: every function that a module writes is an export of the program, by the name a build of the whole gives it', () => {
+  const built = three('export-all', { [`main${E}`]: MAIN, [`p/p${E}`]: P, [`a/a${E}`]: A }, { args: ['--export-all'] });
+  same(built, [['read', []], ['whole', []], ['count', []], ['big', [2, 3.5]], ['make', []], ['bump', []], ['boxed', [4]], ['Counter::make', []]]);
+  const names = (exports) => Object.keys(exports).filter((k) => typeof exports[k] === 'function').sort();
+  assert.deepEqual(names(built.joined), names(built.whole));
+  assert.deepEqual(names(built.apart), names(built.whole));
+  // a name that two files have: the second has the mark of its file, as a build of the whole marks it
+  const twice = three('export-all-twice', {
+    [`main${E}`]: `import { make as other } from './lib/b';\nexport function make(): i32 { return 1; }\nexport function both(): i32 { return make() + other(); }\n`,
+    [`lib/b${E}`]: `export function make(): i32 { return 2; }\n`,
+  }, { args: ['--export-all'] });
+  same(twice, [['make', []], ['make@b', []], ['both', []]]);
+});
+
+lang('--preset dev optimises each module by itself, through the cache of wtsc opt; release, the program joined', () => {
+  const dir = write('opt', { [`main${E}`]: MAIN, [`p/p${E}`]: P, [`a/a${E}`]: A });
+  const main = resolve(dir, `main${E}`), log = { WTSC_CACHE_LOG: '1' };
+  const run = (preset, out) => wtsc(['build', '--modules', main, '--preset', preset, '-o', resolve(dir, out) + (out.endsWith('/') ? '/' : '')], log);
+  const anew = (said) => (said.match(/opt anew/g) ?? []).length, found = (said) => (said.match(/found opt/g) ?? []).length;
+  const first = run('dev', 'dev.wasm');
+  assert.equal(anew(first), 4, 'the runtime and three modules');
+  const again = run('dev', 'dev.wasm');
+  assert.deepEqual([anew(again), found(again)], [0, 4]);
+  const a = resolve(dir, `a/a${E}`);
+  writeFileSync(a, A.replace('return p.twice();', 'return p.twice() + 1;'));
+  const changed = run('dev', 'dev.wasm');
+  assert.deepEqual([anew(changed), found(changed)], [1, 3], 'only the module that changed');
+  const dev = instance(readFileSync(resolve(dir, 'dev.wasm')));
+  assert.equal(dev.whole(), 19);
+  run('dev', 'devapart/');
+  assert.equal(loadApart(resolve(dir, 'devapart')).whole(), 19);
+  const release = run('release', 'release.wasm');
+  assert.equal(anew(release), 1);
+  assert.equal(found(run('release', 'release.wasm')), 1);
+  const r = instance(readFileSync(resolve(dir, 'release.wasm')));
+  for (const f of ['read', 'whole', 'both', 'stays', 'count', 'origin', 'statics']) assert.deepEqual(r[f](), dev[f](), f);
+  assert.throws(() => run('release', 'releaseapart/'), /whole/);
+});

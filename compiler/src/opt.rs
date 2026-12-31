@@ -187,12 +187,15 @@ pub fn key(tool: &str, plan: &Plan, input: &[u8], map_in: Option<&[u8]>) -> Stri
 }
 
 /// wasm-opt with [args], as it is: its stdout and stderr are ours, and so is how it ends.
-fn as_it_is(exe: &str, args: &[String]) -> Result<(), String> {
-    let status = Command::new(exe).args(args).status().map_err(|e| format!("{exe}: {e} (Binaryen's wasm-opt: --wasm-opt=<path>, env WASM_OPT, or the PATH)"))?;
-    if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
+fn as_it_is(exe: &str, args: &[String]) -> Result<(), i32> {
+    match Command::new(exe).args(args).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(status.code().unwrap_or(1)),
+        Err(e) => {
+            eprintln!("{exe}: {e} (Binaryen's wasm-opt: --wasm-opt=<path>, env WASM_OPT, or the PATH)");
+            Err(1)
+        }
     }
-    Ok(())
 }
 
 /// The parts of a run that is kept, each a file of its entry, and the one written last: an entry with it is whole.
@@ -284,23 +287,34 @@ pub fn run(given: Vec<String>) -> Result<(), String> {
     args.extend(passed);
     let exe = exe.or_else(|| std::env::var("WASM_OPT").ok().filter(|v| !v.is_empty())).unwrap_or_else(|| "wasm-opt".into());
 
-    let Some(plan) = plan(&args) else {
+    let input = plan(&args).map(|p| std::path::absolute(&p.input).unwrap_or_else(|_| PathBuf::from(&p.input)));
+    let folder = input.as_ref().and_then(|i| i.parent().and_then(cache::folder));
+    if let Err(code) = cached(&exe, &args, folder.as_deref()) {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+/// wasm-opt with [args], through the cache under [folder] (a `.wts-cache/`; None: no cache), as `wtsc opt` runs it: what it says
+/// on stdout and stderr is said again. Err: how it ended where it failed; it has said why.
+pub fn cached(exe: &str, args: &[String], folder: Option<&Path>) -> Result<(), i32> {
+    let Some(plan) = plan(args) else {
         cache::log("opt not kept: a flag reads or writes a file that the key does not know of, or is not known here");
-        return as_it_is(&exe, &args);
+        return as_it_is(exe, args);
     };
     let input_path = std::path::absolute(&plan.input).unwrap_or_else(|_| PathBuf::from(&plan.input));
-    let (Some(root), Ok(input)) = (input_path.parent().and_then(cache::folder), std::fs::read(&input_path)) else {
-        return as_it_is(&exe, &args);
+    let (Some(root), Ok(input)) = (folder, std::fs::read(&input_path)) else {
+        return as_it_is(exe, args);
     };
     let root = root.join(cache::FORM);
     let map_in = match &plan.map_in {
         Some(file) => match std::fs::read(file) {
             Ok(bytes) => Some(bytes),
-            Err(_) => return as_it_is(&exe, &args),
+            Err(_) => return as_it_is(exe, args),
         },
         None => None,
     };
-    let Some(tool) = tool(&exe, &root) else { return as_it_is(&exe, &args) };
+    let Some(tool) = tool(exe, &root) else { return as_it_is(exe, args) };
     let key = key(&tool, &plan, &input, map_in.as_deref());
     let entry = root.join("opt").join(&key);
     if replay(&entry, &plan).is_some() {
@@ -308,11 +322,17 @@ pub fn run(given: Vec<String>) -> Result<(), String> {
         return Ok(());
     }
     cache::log(format!("opt anew {}", &key[..12]));
-    let made = Command::new(&exe).args(&args).output().map_err(|e| format!("{exe}: {e}"))?;
+    let made = match Command::new(exe).args(args).output() {
+        Ok(made) => made,
+        Err(e) => {
+            eprintln!("{exe}: {e} (Binaryen's wasm-opt: --wasm-opt=<path>, env WASM_OPT, or the PATH)");
+            return Err(1);
+        }
+    };
     let _ = std::io::stdout().write_all(&made.stdout);
     let _ = std::io::stderr().write_all(&made.stderr);
     if !made.status.success() {
-        std::process::exit(made.status.code().unwrap_or(1));
+        return Err(made.status.code().unwrap_or(1));
     }
     // the module given may be the one written: then what was read is what the key says, and what is there now is the output
     match keep(&root, &entry, &plan, &made.stdout, &made.stderr) {

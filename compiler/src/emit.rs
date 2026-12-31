@@ -503,7 +503,12 @@ impl<'a> Compiler<'a> {
             cast = cat!("(local.set $this (ref.cast (ref $", class.name, ") (local.get $this.in)))");
             locals.insert(0, cat!("(local $this (ref $", class.name, "))"));
         }
-        let mut export = shape.exported.or(self.export_all.then_some(&name[1..])).map_or(String::new(), |e| cat!(" (export \"", e, "\")"));
+        let whole = self.export_all && self.units.is_none();
+        let mut export = shape.exported.or(whole.then_some(&name[1..])).map_or(String::new(), |e| cat!(" (export \"", e, "\")"));
+        // --export-all in a build by modules: the name that the program gives it is chosen when the modules are together (units.rs)
+        if self.export_all && self.units.is_some() && shape.exported.is_none() {
+            export += &format!(" (export \"{}\")", crate::units::export_all_key(shape.cross.as_deref(), &name[1..]));
+        }
         if let Some(cross) = &shape.cross {
             export += &cat!(" (export \"", cross, "\")");
         }
