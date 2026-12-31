@@ -38,6 +38,25 @@ pub enum Template<'a> {
     Interface(&'a TSInterfaceDeclaration<'a>),
 }
 
+impl<'a> Template<'a> {
+    pub fn parameters(&self) -> &'a [TSTypeParameter<'a>] {
+        let p = match self {
+            Template::Interface(i) => &i.type_parameters,
+            Template::Class(c) => &c.type_parameters,
+            Template::Function(f) => &f.type_parameters,
+        };
+        p.as_ref().map_or(&[][..], |p| p.params.as_slice())
+    }
+
+    pub fn span(&self) -> Span {
+        match self {
+            Template::Interface(i) => i.span,
+            Template::Class(c) => c.span,
+            Template::Function(f) => f.span,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Instance {
     Class(ClassRef),
@@ -489,6 +508,9 @@ impl<'a> Compiler<'a> {
             }
             self.make_copies(uses)?;
         }
+        if crate::compiler::CHECK_COPIES.load(std::sync::atomic::Ordering::Relaxed) {
+            self.check_copies()?;
+        }
         // what an earlier reading needed (compiler.rs, with_classes)
         for one in std::mem::take(&mut self.copies) {
             let types: Option<Vec<Type>> = one.types.iter().map(|t| self.here(t)).collect();
@@ -497,6 +519,39 @@ impl<'a> Compiler<'a> {
             }
         }
         self.sealed = true;
+        Ok(())
+    }
+
+    /// For the check of what is not built (compiler.rs, check_unbuilt): a copy of each generic of the top of a file, its types what
+    /// its parameters extend, or what they are when left out, or `unknown`. Where a parameter extends what has no one type here (a
+    /// number, which is i32 and f64 and more; a function type, whose copy is made for the function given), the generic has none.
+    fn check_copies(&mut self) -> Res<()> {
+        let mut bases: Vec<(Rc<str>, Template<'a>)> = self.templates.iter().filter(|(b, _)| !self.methods_of.contains_key(*b)).map(|(b, t)| (b.clone(), *t)).collect();
+        bases.sort_by_key(|(_, t)| t.span().start);
+        'bases: for (base, template) in bases {
+            let parameters = template.parameters();
+            let mut env: HashMap<&'a str, Type> = HashMap::new();
+            let mut types = Vec::new();
+            for p in parameters {
+                let ty = match (p.constraint.as_ref(), p.default.as_ref()) {
+                    (Some(TSType::TSBooleanKeyword(_)), _) => Type::Bool,
+                    (Some(TSType::TSNumberKeyword(_) | TSType::TSFunctionType(_)), _) => continue 'bases,
+                    (Some(t), _) | (None, Some(t)) => {
+                        let outer = std::mem::replace(&mut self.env, Rc::new(env.clone()));
+                        let ty = self.type_of(t);
+                        self.env = outer;
+                        match ty {
+                            Ok(Type::Bare(_) | Type::Fn(_) | Type::Callee(_)) | Err(_) => continue 'bases,
+                            Ok(ty) => ty,
+                        }
+                    }
+                    (None, None) => Type::Thrown,
+                };
+                env.insert(p.name.name.as_str(), ty.clone());
+                types.push(Some(ty));
+            }
+            self.copy_for(&base, types, template.span())?;
+        }
         Ok(())
     }
 

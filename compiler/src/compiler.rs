@@ -362,12 +362,39 @@ pub struct Made {
 }
 
 pub fn compile(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, places: bool) -> Res<Made> {
-    with_classes(entries, modules, export_all, |compiler| {
+    let made = with_classes(entries, modules, export_all, |compiler| {
         compiler.places = places;
         let module = compiler.module(&shown(entries))?;
         let module = compiler.number_sites(module);
         Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
-    })
+    })?;
+    check_unbuilt(entries, modules, export_all)?;
+    Ok(made)
+}
+
+/// The readings of [check_unbuilt] that make a copy of each generic for its check (generics.rs, check_copies).
+pub static CHECK_COPIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the build does not translate is read all the same, and refused where it is wrong, as TypeScript reads it all: the body of
+/// a generic, in a copy of its own whose types are what the parameters extend (`unknown` where they extend nothing); and the side
+/// of a condition of the build (`$wts.feature.x`, `When<"define.NAME", T>`) that it does not take, in a reading with that feature or
+/// bool the other way, one at a time. What these readings make is thrown away: the module is that of the build alone.
+pub fn check_unbuilt(entries: &[PathBuf], modules: &ModuleTable, export_all: bool) -> Res<()> {
+    let read = || with_classes(entries, modules, export_all, |compiler| compiler.module("").map(|_| ()));
+    CHECK_COPIES.store(true, std::sync::atomic::Ordering::Relaxed);
+    let copies = read();
+    CHECK_COPIES.store(false, std::sync::atomic::Ordering::Relaxed);
+    copies?;
+    let mut done = std::collections::BTreeSet::new();
+    while let Some(part) = crate::features::all_asked().into_iter().find(|p| !done.contains(p)) {
+        done.insert(part.clone());
+        let Some((features, bools, how)) = crate::features::turned(&part) else { continue };
+        crate::features::read_as(Some((features, bools)));
+        let other = read();
+        crate::features::read_as(None);
+        other.map_err(|e| format!("{e} (with {how}: a side that this build does not take)"))?;
+    }
+    Ok(())
 }
 
 /// Every file that goes into the module of [entries].
