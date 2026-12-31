@@ -87,7 +87,7 @@ fn recording() -> bool {
 /// The text of a source.
 fn read_source(path: &Path) -> std::io::Result<String> {
     let unsaved = UNSAVED.lock().ok().and_then(|all| all.iter().find(|(file, _)| file == path).map(|(_, text)| text.clone()));
-    let text = std::fs::read_to_string(unsaved.as_deref().unwrap_or(path))?;
+    let text = crate::vfs::read_to_string(unsaved.as_deref().unwrap_or(path))?;
     if recording() {
         READ.lock().expect("one thread").push((path.to_path_buf(), text.clone()));
     }
@@ -142,7 +142,7 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
     let mut outside = crate::ambient::Outside::default();
     let mut reported = false;
     for path in entries {
-        let path = normal(&std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?);
+        let path = normal(&crate::vfs::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?);
         if known.insert(identity(&path), known.len()).is_none() {
             waiting.push_back((path, None::<String>));
         }

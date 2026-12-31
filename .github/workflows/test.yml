@@ -48,7 +48,8 @@ jobs:
           echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
       - run: npm run build
         id: build
-      - run: cargo check --manifest-path compiler-wasm/Cargo.toml
+      # the language server of the browser, which test/wasm_lsp.test.mjs holds against wtsc lsp
+      - run: cargo +1.100.1 build --profile small --target wasm32-unknown-unknown --manifest-path compiler-wasm/Cargo.toml
       - run: npm run hello
       - run: npm test
       # the same tests in JavaScriptCore: on Linux alone, with the compiler that is built above, also where a test failed in Node
