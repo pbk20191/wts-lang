@@ -398,6 +398,8 @@ pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool
     let told_all = tells_all();
     crate::setting::change(|s| s.tell_all = true);
     let mut build = || {
+        #[cfg(test)]
+        crate::setting::fault_at("build");
         with_loaded(&loaded, modules, export_all, |compiler| {
             compiler.places = places;
             before(compiler);
@@ -422,6 +424,16 @@ pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool
         Some(threads) => {
             let apart = Apart::new(entries, modules, export_all, texts);
             std::thread::scope(|scope| {
+                // where this thread stops at a fault, the others do too: the scope waits for them
+                struct Stop<'s, 'e>(&'s Apart<'e>);
+                impl Drop for Stop<'_, '_> {
+                    fn drop(&mut self) {
+                        if std::thread::panicking() {
+                            self.0.stop(None);
+                        }
+                    }
+                }
+                let _stop = Stop(&apart);
                 apart.start(scope, threads - 1);
                 let made = build();
                 if let Err(e) = &made {
@@ -431,6 +443,7 @@ pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool
                 apart.start(scope, threads - 1);
                 // this thread takes its part of what is left
                 apart.work();
+                apart.go_on_with_fault();
                 apart.tell(&mut told);
                 made
             })
@@ -532,6 +545,8 @@ fn unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, job: &Unbui
 /// The reading [job] of [check_unbuilt], with the files parsed anew (from the texts given to this thread), and what it asked about.
 fn apart(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, job: &Unbuilt) -> (Res<()>, Vec<String>) {
     crate::features::forget_asked();
+    #[cfg(test)]
+    crate::setting::fault_at("reading");
     let allocator = Allocator::default();
     let done = Loaded::new(&allocator, entries, modules).and_then(|loaded| unbuilt(&loaded, modules, export_all, job));
     let asked = crate::features::all_asked();
@@ -582,6 +597,9 @@ struct Jobs {
     made: std::collections::BTreeMap<Unbuilt, (Res<()>, Vec<String>)>,
     /// The build's own: whether it has a generic that is checked, and what it asked about.
     asked: Option<(bool, Vec<String>)>,
+    /// A thread stopped at a fault of the compiler: the others stop too, and the fault goes on in the thread of the build.
+    fault: Option<Box<dyn std::any::Any + Send>>,
+    stopped: bool,
 }
 
 impl Jobs {
@@ -619,7 +637,30 @@ impl<'e> Apart<'e> {
         for _ in 0..more {
             // one that cannot be made leaves its jobs to the others, and to this thread
             let setting = crate::setting::now();
-            let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || crate::setting::within(setting, || self.work()));
+            let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::setting::within(setting, || self.work())));
+                if let Err(fault) = done {
+                    self.stop(Some(fault));
+                }
+            });
+        }
+    }
+
+    /// Nobody waits for anybody any more: a thread stopped at a fault, which would else leave the others waiting for it.
+    fn stop(&self, fault: Option<Box<dyn std::any::Any + Send>>) {
+        let mut jobs = self.lock();
+        jobs.stopped = true;
+        if jobs.fault.is_none() {
+            jobs.fault = fault;
+        }
+        self.changed.notify_all();
+    }
+
+    /// The fault that one of the threads stopped at goes on in this one.
+    fn go_on_with_fault(&self) {
+        let fault = self.lock().fault.take();
+        if let Some(fault) = fault {
+            std::panic::resume_unwind(fault);
         }
     }
 
@@ -644,6 +685,9 @@ impl<'e> Apart<'e> {
         crate::files::read_from(Some(self.texts.clone()));
         let mut jobs = self.lock();
         loop {
+            if jobs.stopped {
+                break;
+            }
             let Some(job) = jobs.waiting.pop() else {
                 if jobs.built && jobs.running == 0 {
                     break;

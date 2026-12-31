@@ -29,6 +29,8 @@ pub mod ambient;
 pub mod bind;
 pub mod builtins;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod by_modules;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod cache;
 pub mod callee;
 pub mod calls;
@@ -55,6 +57,8 @@ pub mod interfaces;
 pub mod intrinsics;
 pub mod iteration;
 pub mod jspi;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod kept;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod link;
 pub mod locals;

@@ -50,6 +50,19 @@ pub struct Setting {
     pub collect_nulls: bool,
     /// `wtsc open`: the classes that are extended and the methods that are overridden, and do not say `@open`, are gathered (groups.rs).
     pub collect_open: bool,
+    /// Where the tests have the compiler fail.
+    #[cfg(test)]
+    pub fault: Option<&'static str>,
+    /// Where the builds that are kept lie (cache.rs), of a program that wtsc is a library of; None: none is kept.
+    pub cache: Option<PathBuf>,
+}
+
+/// A fault of the compiler, where a test asks for it.
+#[cfg(test)]
+pub fn fault_at(place: &str) {
+    if of(|s| s.fault == Some(place)) {
+        panic!("a fault in the {place}");
+    }
 }
 
 thread_local! {

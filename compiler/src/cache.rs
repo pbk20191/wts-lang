@@ -92,7 +92,7 @@ pub fn text_hash(path: &Path, text: &str) -> String {
 
 /// The hash of a file's bytes; None where it cannot be read.
 pub fn file_hash(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|b| hash_hex(&b))
+    crate::vfs::read(path).ok().map(|b| hash_hex(&b))
 }
 
 /// [path] from the folder [base], `/` between the parts: `../std/list.wts`. The whole path where the two have nothing in common
@@ -105,6 +105,9 @@ pub fn relative(base: &Path, path: &Path) -> String {
 
 /// The folder of the cache for builds whose first file is in [base]; None: it is off.
 pub fn folder(base: &Path) -> Option<PathBuf> {
+    if crate::setting::of(|s| s.embedded) {
+        return crate::setting::of(|s| s.cache.clone());
+    }
     match environment("WTSC_CACHE").as_deref() {
         Some("off" | "0" | "false" | "no") => None,
         Some(other) => Some(std::path::absolute(other).unwrap_or_else(|_| other.into())),
@@ -200,7 +203,7 @@ impl Build {
         for one in listed {
             let path = one["path"].as_str()?;
             let file = crate::files::normal(&self.base.join(path));
-            let Some(now) = std::fs::read_to_string(&file).ok().map(|text| text_hash(&file, &text)) else {
+            let Some(now) = crate::vfs::read_to_string(&file).ok().map(|text| text_hash(&file, &text)) else {
                 log(format!("built anew: {path} is not there"));
                 return None;
             };
