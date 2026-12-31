@@ -97,6 +97,11 @@ impl<'a> Compiler<'a> {
         let Some(slot) = self.first_slot(interface) else { return self.fail(e.span, "is<I>(x): an interface without methods says nothing") };
         let Twice { first, again } = self.twice(v, "");
         let it = format!("(struct.get $VObject.vt $it (struct.get $VObject $vt (ref.cast (ref $VObject) {again})))");
+        if self.units.is_some() {
+            // a build by modules: the table of the interface among those of the class (units.rs)
+            let found = self.unit_interface_find(&slot, &it);
+            return Ok(Value { code: format!("(if (result i32) (ref.test (ref $VObject) {first}) (then (i32.eqz (ref.is_null {found}))) (else (i32.const 0)))"), ty: Type::Bool });
+        }
         let filled = format!("(if (result i32) (ref.test (ref $VObject.it) {it}) (then (i32.eqz (ref.is_null (struct.get $VObject.it ${slot} (ref.cast (ref $VObject.it) {it}))))) (else (i32.const 0)))");
         Ok(Value { code: format!("(if (result i32) (ref.test (ref $VObject) {first}) (then {filled}) (else (i32.const 0)))"), ty: Type::Bool })
     }

@@ -351,6 +351,8 @@ pub struct Compiler<'a> {
     pub units: Option<Rc<crate::units::Units>>,
     /// The function that is written next is another module's: imported from that module, by that name.
     pub importing: Option<(String, String, bool)>,
+    /// A build by modules: the interfaces whose tables are looked for among a class's (units.rs).
+    pub finds: std::collections::BTreeSet<Rc<str>>,
 }
 
 /// The files' names, for the first line of what is made of them.
@@ -571,6 +573,7 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         module: crate::module::Module::default(),
         units: crate::units::current(),
         importing: None,
+        finds: Default::default(),
     };
     let done = up_to_classes(&mut compiler, loaded, modules).and_then(|()| then(&mut compiler));
     (done, compiler.missing)

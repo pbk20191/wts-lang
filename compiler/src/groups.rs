@@ -84,7 +84,7 @@ const MARK: &str = ".is";
 
 /// The struct that stands beside the `@distinct` class [name]: ten fields, each one of twelve, 35 bits of the name. Should two names
 /// ever give one, the classes are one type as without it, and what would tell them apart is refused.
-fn mark_of(name: &str) -> String {
+pub fn mark_of(name: &str) -> String {
     let mut n = u64::from_str_radix(&hash(name)[..16], 16).expect("sixteen digits");
     let mut fields = String::new();
     for _ in 0..10 {

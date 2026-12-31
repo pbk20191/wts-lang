@@ -10,8 +10,8 @@
 //! What is one for all the modules (the tag that `throw` throws, the globals of `--debug-checks`) is in a module of its own,
 //! [RUNTIME], which the build writes and puts first.
 //!
-//! Not yet: an interface of one module that a class of another implements, or that another calls through; `typeId<C>()`.
-//! These are refused where they are written.
+//! An interface has a table of its own, the same in every module (unit_interface_types), so a class of one module implements an
+//! interface of another. `typeId<C>()` is a number made from the file and the name of the class (unit_type_id).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -127,6 +127,29 @@ pub fn skeleton(text: &str) -> String {
         at = end;
     }
     out.push_str(&text[at..]);
+    out
+}
+
+/// [name] without what made any of its names unique in one build (`@list`, `@list.2`).
+fn without_marks(name: &str) -> String {
+    let mut out = String::new();
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '@' {
+            out.push(c);
+            continue;
+        }
+        while chars.peek().is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '-') {
+            chars.next();
+        }
+        let mut rest = chars.clone();
+        if rest.next() == Some('.') && rest.peek().is_some_and(char::is_ascii_digit) {
+            chars.next();
+            while chars.peek().is_some_and(char::is_ascii_digit) {
+                chars.next();
+            }
+        }
+    }
     out
 }
 
@@ -286,22 +309,84 @@ impl<'a> Compiler<'a> {
         self.units.as_ref().is_none_or(|u| u.entries.contains(self.path_at(at)))
     }
 
-    /// An interface of another module is used where [at] is: not yet.
-    pub fn interface_of_this_module(&self, interface: crate::interfaces::InterfaceId, at: Span) -> Res<()> {
-        if self.units.is_none() {
-            return Ok(());
-        }
-        let decl = self.interfaces[interface].decl.span;
-        if self.imported_from(decl, "").is_some() {
-            return self.fail(
-                at,
-                format!(
-                    "{} is an interface of another module: in a build by modules an interface is implemented and called in its own module (not yet across modules)",
-                    self.interfaces[interface].me.name
-                ),
-            );
-        }
+    /// An interface used where [at] is. In a build by modules each interface has a table of its own, the same in every module, so
+    /// one module's class may implement another's interface (unit_interface_types).
+    pub fn interface_of_this_module(&self, _interface: crate::interfaces::InterfaceId, _at: Span) -> Res<()> {
         Ok(())
+    }
+
+    /// The types of the interfaces in a build by modules: for each, `$I.it`, a struct with a place for each of its methods, final, of
+    /// a type that is the same in every module and is no other interface's (a mark made from its file and its name stands beside it,
+    /// as for `@distinct`); and `$wts.its`, what the table of a class holds where it implements more than one: their tables.
+    pub fn unit_interface_types(&self) -> Vec<String> {
+        let mut out = vec!["  (type $wts.itarr (array (ref struct)))".to_string(), "  (type $wts.its (struct (field $all (ref $wts.itarr))))".to_string()];
+        for i in &self.interfaces {
+            let fields: Vec<_> = i.methods.iter().map(|m| format!("(field ${} (ref null $method.{}.t))", m.name, m.kind)).collect();
+            // the copy of a generic names its types as this build does (`Getter<P@list>`): the mark goes by them without that
+            let brand = without_marks(&self.cross_name(i.decl.span, &i.me.name));
+            out.push(format!("  (type ${}.it (sub final (struct {})))", i.me.name, fields.join(" ")));
+            out.push(format!("  (type ${}.it.is {})", i.me.name, crate::groups::mark_of(&format!("interface {brand}"))));
+        }
+        out
+    }
+
+    /// What the table of [class] holds in `$it`: null; the table of the one interface it implements; or the tables of all of them.
+    pub fn unit_interface_tables(&self, class: crate::types::ClassId) -> String {
+        let tables: Vec<String> = (0..self.interfaces.len())
+            .filter(|&i| self.implements(class, i))
+            .map(|i| {
+                let it = &self.interfaces[i];
+                let functions: Vec<_> = it.methods.iter().map(|a| format!("(ref.func {})", self.method(class, a.name).expect("linked").wat_name())).collect();
+                format!("(struct.new ${}.it {})", it.me.name, functions.join(" "))
+            })
+            .collect();
+        match tables.as_slice() {
+            [] => "(ref.null none)".into(),
+            [one] => one.clone(),
+            all => format!("(struct.new $wts.its (array.new_fixed $wts.itarr {} {}))", all.len(), all.join(" ")),
+        }
+    }
+
+    /// The table of the interface of [slot] (`I.m`) among those in [it] (the `$it` of a class's table), or null.
+    pub fn unit_interface_find(&mut self, slot: &str, it: &str) -> String {
+        let interface: Rc<str> = slot.rsplit_once('.').map_or(slot, |(i, _)| i).into();
+        let code = format!("(call ${interface}.it.find {it})");
+        self.finds.insert(interface);
+        code
+    }
+
+    /// A call through an interface in a build by modules: always through the table of the interface, as a class of another module
+    /// may answer it.
+    pub fn unit_interface_call(&mut self, slot: &str, m: &crate::interfaces::Asked<'a>, object: &crate::compiler::Value, args: &str) -> String {
+        let crate::places::Twice { first, again } = self.twice(object, args);
+        let (interface, method) = slot.rsplit_once('.').unwrap_or((slot, m.name));
+        let found = self.unit_interface_find(slot, &format!("(struct.get $VObject.vt $it (struct.get $VObject $vt {again}))"));
+        format!("(call_ref $method.{}.t {first} {args} (struct.get ${interface}.it ${method} {found}))", m.kind)
+    }
+
+    /// The functions that look for the table of an interface among a class's.
+    pub fn unit_interface_finds(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.finds)
+            .into_iter()
+            .map(|i| {
+                format!(
+                    "(func ${i}.it.find (param $it (ref null struct)) (result (ref null ${i}.it))\n  (local $all (ref null $wts.itarr)) (local $at i32)\n  (if (ref.test (ref ${i}.it) (local.get $it)) (then (return (ref.cast (ref ${i}.it) (local.get $it)))))\n  (if (i32.eqz (ref.test (ref $wts.its) (local.get $it))) (then (return (ref.null none))))\n  (local.set $all (struct.get $wts.its $all (ref.cast (ref $wts.its) (local.get $it))))\n  (block $none (loop $next\n    (br_if $none (i32.ge_u (local.get $at) (array.len (local.get $all))))\n    (if (ref.test (ref ${i}.it) (array.get $wts.itarr (local.get $all) (local.get $at))) (then (return (ref.cast (ref ${i}.it) (array.get $wts.itarr (local.get $all) (local.get $at))))))\n    (local.set $at (i32.add (local.get $at) (i32.const 1)))\n    (br $next)))\n  (ref.null none))"
+                )
+            })
+            .collect()
+    }
+
+    /// `typeId<C>()` in a build by modules: a number made from the file of the class and its name, the same in every module, at
+    /// least 2^20 so that it is no number of the types that are no class.
+    pub fn unit_type_id(&self, class: &crate::types::ClassRef) -> i32 {
+        let at = match self.class_ids.get(&class.name) {
+            Some(&id) if id == class.id => self.classes[id].decl.span,
+            _ => self.interfaces.iter().find(|i| i.me.name == class.name).map_or(Span::default(), |i| i.decl.span),
+        };
+        let name = without_marks(&self.cross_name(at, &class.name));
+        let hash = crate::cache::sha256(name.as_bytes());
+        let n = u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]]) & 0x7fff_ffff;
+        (n | 1 << 20) as i32
     }
 
     /// The names that a build by modules imports where nothing in the module names them are taken out.
@@ -350,6 +435,12 @@ mod tests {
         assert_eq!(plain("P@list.2.new", "list"), "P.new");
         assert_eq!(plain("C::x", "list"), "C::x");
         assert_eq!(plain("P@listy.get", "list"), "P@listy.get");
+    }
+
+    #[test]
+    fn marks_taken_out() {
+        assert_eq!(without_marks("lib/i.wts#Getter<P@p.2>"), "lib/i.wts#Getter<P>");
+        assert_eq!(without_marks("a#Map<K@x, V@y-z>"), "a#Map<K, V>");
     }
 
     #[test]

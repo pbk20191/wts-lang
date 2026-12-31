@@ -96,6 +96,7 @@ impl<'a> Compiler<'a> {
             }
         }
         out.append(&mut self.closures);
+        out.extend(self.unit_interface_finds());
         in_table.append(&mut self.closure_names);
         if self.throws && self.units.is_some() {
             // one tag for all the modules, or a throw of one is not caught by another
@@ -305,7 +306,13 @@ impl<'a> Compiler<'a> {
         let asked = if c.is_reached { self.interface_entries(class) } else { Vec::new() };
         // of the interfaces' methods: a struct of their own where the class implements one
         let theirs: Vec<_> = asked.iter().map(|a| a.as_ref().map_or_else(|n| format!("(ref.null $method.{n}.t)"), |f| format!("(ref.func {f})"))).collect();
-        let of_interfaces = if asked.iter().any(Result::is_ok) { format!("(struct.new $VObject.it {})", theirs.join(" ")) } else { "(ref.null none)".to_string() };
+        let of_interfaces = if self.units.is_some() {
+            self.unit_interface_tables(class)
+        } else if asked.iter().any(Result::is_ok) {
+            format!("(struct.new $VObject.it {})", theirs.join(" "))
+        } else {
+            "(ref.null none)".to_string()
+        };
         let entries: Vec<_> = c.is_reached.then_some(of_interfaces).into_iter().chain(slots.iter().map(|s| format!("(ref.func {s})"))).collect();
         if !c.decl.r#abstract {
             in_table.extend(asked.into_iter().flatten());

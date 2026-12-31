@@ -180,12 +180,36 @@ lang('a body that changes builds its module again, and not those that import it;
   assert.equal(loadApart(resolve(dir, 'out')).stays(), 9);
 });
 
-lang('an interface of one module is not implemented or called in another yet, nor typeId<C>() used', () => {
-  const refused = (name, files, re) => assert.throws(() => three(name, files), re);
-  const I = `export interface Sized { size(): f64; }\nexport class S extends VObject implements Sized { size(): f64 { return 2.0; } }\n`;
-  refused('implements', { [`main${E}`]: `import { Sized } from './lib/i';\nclass T extends VObject implements Sized { size(): f64 { return 1.0; } }\nexport function f(): f64 { return new T().size(); }\n`, [`lib/i${E}`]: I }, /Sized is an interface of another module/);
-  refused('calls', { [`main${E}`]: `import { Sized, S } from './lib/i';\nexport function f(): f64 { const s: Sized = new S(); return s.size(); }\n`, [`lib/i${E}`]: I }, /Sized is an interface of another module/);
-  refused('typeid', { [`main${E}`]: `import { S } from './lib/i';\nexport function f(): i32 { return typeId<S>(); }\n`, [`lib/i${E}`]: I }, /typeId<C>\(\) of a class is not in a build by modules/);
-  // within one module, as before
-  same(three('inside', { [`main${E}`]: `import { size } from './lib/i';\nexport function f(): f64 { return size(); }\n`, [`lib/i${E}`]: I + 'export function size(): f64 { const s: Sized = new S(); return s.size(); }\n' }), [['f', []]]);
+lang('a class of one module implements an interface of another, and each calls through it; typeId<C>() is one number in all', () => {
+  const built = three('interfaces', {
+    [`main${E}`]: `import { Sized, Named, Both, S, N, total, names, both, Getter, read, readP, P, idOfS } from './lib/i';
+class T extends VObject implements Sized { size(): f64 { return 1.0; } }
+class U extends VObject implements Named, Both { name(): i32 { return 5; } size(): f64 { return 4.0; } twice(): f64 { return 8.0; } }
+class G extends VObject implements Getter<i32> { get(): i32 { return 21; } }
+class H extends VObject implements Getter<P> { get(): P { return new P(); } }
+export function f(): f64 { const a: Sized[] = [new T(), new S(), new N(), new U()]; let s = 0.0; for (const x of a) s += x.size(); return s + total(a); }
+export function g(): i32 { return names(new T()) + names(new N()) * 10 + names(new U()) * 100; }
+export function h(): i32 { const n: Named = new U(); const m: Named = new N(); return n.name() * 10 + m.name(); }
+export function k(): f64 { return both(new U()); }
+export function r(): i32 { return read(new G()) + readP(new H()) * 100; }
+export function ids(): bool { return typeId<S>() == idOfS() && typeId<T>() != idOfS(); }
+`,
+    [`lib/i${E}`]: `export interface Sized { size(): f64; }
+export interface Named { name(): i32; }
+export interface Both extends Sized { twice(): f64; }
+export class S extends VObject implements Sized { size(): f64 { return 2.0; } }
+export class N extends VObject implements Sized, Named { size(): f64 { return 3.0; } name(): i32 { return 7; } }
+export function total(all: Sized[]): f64 { let s = 0.0; for (const a of all) s += a.size(); return s; }
+export function names(x: unknown): i32 { return is<Named>(x) ? 1 : 0; }
+export function both(b: Both): f64 { return b.twice() + b.size(); }
+export class P { x: i32 = 3; }
+export interface Getter<T> { get(): T; }
+export function read(g: Getter<i32>): i32 { return g.get() * 2; }
+export function readP(g: Getter<P>): i32 { return g.get().x; }
+export function idOfS(): i32 { return typeId<S>(); }
+`,
+  });
+  same(built, [['f', []], ['g', []], ['h', []], ['k', []], ['r', []]]);
+  assert.equal(built.joined.ids(), 1);
+  assert.equal(built.apart.ids(), 1);
 });
