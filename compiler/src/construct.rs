@@ -187,7 +187,7 @@ impl<'a> Compiler<'a> {
             if split && !is_constant(init) {
                 // before the constructor, as it is written
                 let t = self.temp(&f.ty);
-                code.push(format!("(local.set ${t} {value})"));
+                code.push(cat!("(local.set $", t, " ", value, ")"));
                 building.values.insert(f.name, t);
             }
             start.push((f.name, value));
@@ -201,7 +201,7 @@ impl<'a> Compiler<'a> {
         let t = self.temp(&Type::Ref(me.clone()));
         let args: Vec<_> = params.iter().map(|p| self.frame().scopes[0][p.name].clone()).collect();
         if split {
-            let args = args.into_iter().zip(params).map(|(l, p)| self.kept(p, &format!("(local.get ${})", l.wat), &mut code)).collect();
+            let args = args.into_iter().zip(params).map(|(l, p)| self.kept(p, &cat!("(local.get $", l.wat, ")"), &mut code)).collect();
             self.frame().ret = Some(Type::Void);
             self.frame().building = Some(building);
             self.before_object(me.id, args, &mut code)?;
@@ -209,17 +209,17 @@ impl<'a> Compiler<'a> {
         } else if let Some(o) = owner {
             // no readonly field: the constructor is whole
             let args: Vec<_> = args.iter().map(|l| self.read_local(l)).collect();
-            building.rest.push(format!("(call ${}.constructor (local.get $this) {})", self.classes[o].me.name, args.join(" ")));
+            building.rest.push(cat!("(call $", self.classes[o].me.name, ".constructor (local.get $this) ", args.join(" "), ")"));
         }
         let never_null = |name: &str| self.foreign_never_null(&me.name, name);
         let start: Vec<_> = start
             .into_iter()
-            .map(|(name, value)| building.values.get(name).map_or(value, |t| if never_null(name) { format!("(ref.as_non_null (local.get ${t}))") } else { format!("(local.get ${t})") }))
+            .map(|(name, value)| building.values.get(name).map_or(value, |t| if never_null(name) { cat!("(ref.as_non_null (local.get $", t, "))") } else { cat!("(local.get $", t, ")") }))
             .collect();
-        let table = if self.classes[me.id].plain { String::new() } else { format!("(global.get ${}.vtable) ", me.name) };
-        code.push(format!("(local.set ${t} (struct.new ${} {table}{}))", me.name, start.join(" ")));
-        code.extend(building.rest.iter().rev().map(|call| call.replacen("(local.get $this)", &format!("(local.get ${t})"), 1)));
-        code.push(format!("(return (local.get ${t}))"));
+        let table = if self.classes[me.id].plain { String::new() } else { cat!("(global.get $", me.name, ".vtable) ") };
+        code.push(cat!("(local.set $", t, " (struct.new $", me.name, " ", table, start.join(" "), "))"));
+        code.extend(building.rest.iter().rev().map(|call| call.replacen("(local.get $this)", &cat!("(local.get $", t, ")"), 1)));
+        code.push(cat!("(return (local.get $", t, "))"));
         Ok(code.join("\n"))
     }
 
@@ -271,8 +271,8 @@ impl<'a> Compiler<'a> {
         if cut < body.statements.len() {
             let scope = &self.frame().scopes[0];
             let given: Vec<_> = names.iter().map(|&n| (n, scope[n].clone())).collect();
-            let args: Vec<_> = given.iter().map(|(_, l)| format!("(local.get ${})", l.wat)).collect();
-            self.building().rest[mine - 1] = format!("(call ${}.constructor (local.get $this) {})", me.name, args.join(" "));
+            let args: Vec<_> = given.iter().map(|(_, l)| cat!("(local.get $", l.wat, ")")).collect();
+            self.building().rest[mine - 1] = cat!("(call $", me.name, ".constructor (local.get $this) ", args.join(" "), ")");
             self.splits.insert(class, given);
         }
         self.frame().scopes = around;
@@ -286,7 +286,7 @@ impl<'a> Compiler<'a> {
             for (f, l) in self.classes[base].all_fields.clone().iter().zip(&args) {
                 let value = self.read_local(l);
                 let t = self.temp(&f.ty);
-                code.push(format!("(local.set ${t} {value})"));
+                code.push(cat!("(local.set $", t, " ", value, ")"));
                 self.building().values.insert(f.name, t);
             }
             return Ok(());
@@ -296,7 +296,7 @@ impl<'a> Compiler<'a> {
         }
         if let Some(owner) = self.classes[base].constructor_owner {
             let args: Vec<_> = args.iter().map(|l| self.read_local(l)).collect();
-            let call = format!("(call ${}.constructor (local.get $this) {})", self.classes[owner].me.name, args.join(" "));
+            let call = cat!("(call $", self.classes[owner].me.name, ".constructor (local.get $this) ", args.join(" "), ")");
             self.building().rest.push(call);
         }
         Ok(())
@@ -336,7 +336,7 @@ impl<'a> Compiler<'a> {
             Some(t) => t.clone(),
             None => self.temp(&field.ty),
         };
-        code.push(format!("(local.set ${t} {})", v.code));
+        code.push(cat!("(local.set $", t, " ", v.code, ")"));
         self.building().values.insert(field.name, t);
         Ok(())
     }

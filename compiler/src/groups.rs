@@ -90,10 +90,10 @@ pub fn mark_of(name: &str) -> String {
     for _ in 0..10 {
         let ty = ["i8", "i16", "i32", "i64", "f32", "f64"][(n % 6) as usize];
         n /= 6;
-        fields += &if n % 2 == 0 { format!(" (field {ty})") } else { format!(" (field (mut {ty}))") };
+        fields += &if n % 2 == 0 { cat!(" (field ", ty, ")") } else { cat!(" (field (mut ", ty, "))") };
         n /= 2;
     }
-    format!("(struct{fields})")
+    cat!("(struct", fields, ")")
 }
 
 /// [body] with the names of fields taken out and each name of a type as [name] says.
@@ -165,7 +165,7 @@ pub fn arrange(alone: &[String], lines: &[String]) -> (String, HashMap<String, S
     let toks: Vec<Vec<Token>> = defs.iter().map(|d| tokens(&d.body)).collect();
     let ids: HashMap<&str, usize> = defs.iter().enumerate().map(|(i, d)| (d.name.as_str(), i)).collect();
     // what stands alone refers to nothing: its text is its name
-    let mut canon: HashMap<String, String> = alone.iter().filter_map(|l| parse(l)).map(|d| (d.name.clone(), format!("#{}.0", hash(&d.body)))).collect();
+    let mut canon: HashMap<String, String> = alone.iter().filter_map(|l| parse(l)).map(|d| (d.name.clone(), cat!("#", hash(&d.body), ".0"))).collect();
     let inner = |i: usize| -> Vec<usize> { toks[i].iter().filter(|t| !t.field).filter_map(|t| ids.get(&defs[i].body[t.from..t.to]).copied()).collect() };
     let mut refs: Vec<Vec<usize>> = (0..defs.len()).map(inner).collect();
     // a class and its mark refer to each other in no field, and stand in one group
@@ -184,8 +184,8 @@ pub fn arrange(alone: &[String], lines: &[String]) -> (String, HashMap<String, S
         if single {
             let m = group[0];
             let text = render(&defs[m].body, &toks[m], |n| outside(&canon, n));
-            canon.insert(defs[m].name.clone(), format!("#{}.0", hash(&text)));
-            section += &format!("{}\n", defs[m].line);
+            canon.insert(defs[m].name.clone(), cat!("#", hash(&text), ".0"));
+            section += &cat!(defs[m].line, "\n");
             continue;
         }
         // 1. keys, refined by what each refers to inside the group
@@ -193,7 +193,7 @@ pub fn arrange(alone: &[String], lines: &[String]) -> (String, HashMap<String, S
         let mut keys: Vec<String> = group.iter().map(|&m| hash(&render(&defs[m].body, &toks[m], |n| if ids.get(n).is_some_and(|i| place.contains_key(i)) { "@".into() } else { outside(&canon, n) }))).collect();
         let mut kinds = 0;
         for _ in 0..group.len().min(64) {
-            let next: Vec<String> = (0..group.len()).map(|k| hash(&format!("{} {}", keys[k], local[k].iter().map(|&r| keys[r].as_str()).collect::<Vec<_>>().join(" ")))).collect();
+            let next: Vec<String> = (0..group.len()).map(|k| hash(&cat!(keys[k], " ", local[k].iter().map(|&r| keys[r].as_str()).collect::<Vec<_>>().join(" ")))).collect();
             let mut distinct: Vec<&String> = next.iter().collect();
             distinct.sort();
             distinct.dedup();
@@ -259,7 +259,7 @@ pub fn arrange(alone: &[String], lines: &[String]) -> (String, HashMap<String, S
         section += "(rec\n";
         for (at, &k) in order.iter().enumerate() {
             canon.insert(defs[group[k]].name.clone(), format!("#{id}.{at}"));
-            section += &format!("  {}\n", defs[group[k]].line);
+            section += &cat!("  ", defs[group[k]].line, "\n");
         }
         section += ")\n";
     }
@@ -292,7 +292,7 @@ impl<'a> Compiler<'a> {
         by_name.sort_by(|&a, &b| self.classes[a].me.name.cmp(&self.classes[b].me.name));
         let mut same: Vec<ClassId> = (0..self.classes.len()).collect();
         for class in by_name {
-            if let Some(id) = canon.get(&format!("${}", self.classes[class].me.name)) {
+            if let Some(id) = canon.get(&cat!("$", self.classes[class].me.name)) {
                 same[class] = *first.entry(id.as_str()).or_insert(class);
             }
         }
@@ -344,7 +344,7 @@ impl<'a> Compiler<'a> {
     pub fn mark(&self, class: ClassId) -> Option<String> {
         let c = &self.classes[class];
         let name = c.decl.id.as_ref()?.name.as_str();
-        self.class_says(class, "distinct").then(|| format!("  (type ${}{MARK} {})", c.me.name, mark_of(name)))
+        self.class_says(class, "distinct").then(|| cat!("  (type $", c.me.name, MARK, " ", mark_of(name), ")"))
     }
 
     /// `@distinct` stands before a class with objects, and before nothing else.
@@ -387,7 +387,7 @@ impl<'a> Compiler<'a> {
         let Some(place) = self.classes[class].methods.iter().position(|m| m.name == name && !m.is_virtual) else { return Ok(()) };
         let shown = name.replace(':', " ");
         if COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
-            self.found_closed(self.classes[class].methods[place].decl.span, &format!("{}.{shown}", self.classes[class].me.name));
+            self.found_closed(self.classes[class].methods[place].decl.span, &cat!(self.classes[class].me.name, ".", shown));
         } else if self.needs_base.is_none() {
             return self.fail(at, format!("{}.{shown} is not open: write @open {shown}(..) there", self.classes[class].me.name));
         }
@@ -436,7 +436,7 @@ pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, 
         // from the end of each file, so that the places before stay where they are
         for (path, at, _, _) in found.iter().rev() {
             let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            std::fs::write(path, format!("{}@open {}", &text[..*at], &text[*at..])).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(path, cat!(&text[..*at], "@open ", &text[*at..])).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     Ok(())

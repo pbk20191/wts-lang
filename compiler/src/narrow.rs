@@ -63,14 +63,14 @@ impl<'a> Compiler<'a> {
         // null is an instance of nothing
         let v = Value { ty: v.ty.sure().clone(), code: v.code };
         if matches!(&v.ty, Type::Ref(from) if self.is_subclass(from.id, class.id)) {
-            return Ok(Value { code: format!("(i32.eqz (ref.is_null {}))", v.code), ty: Type::Bool });
+            return Ok(Value { code: cat!("(i32.eqz (ref.is_null ", v.code, "))"), ty: Type::Bool });
         }
         if !self.may_be(&v.ty, &class) {
             let from = self.types.show(&v.ty);
             return self.fail(b.span, format!("{from} is never a {}", class.name));
         }
         self.told_apart(b.span, &v.ty, &class)?;
-        Ok(Value { code: format!("(ref.test (ref ${}) {})", class.name, v.code), ty: Type::Bool })
+        Ok(Value { code: cat!("(ref.test (ref $", class.name, ") ", v.code, ")"), ty: Type::Bool })
     }
 
     /// `is<List<i32>>(x)`: `instanceof` for a copy of a generic, or an array.
@@ -89,21 +89,21 @@ impl<'a> Compiler<'a> {
             self.told_apart(e.span, &v.ty, class)?;
         }
         let to = self.types.wasm(&ty).replace("(ref null ", "(ref ");
-        Ok(Value { code: format!("(ref.test {to} {})", v.code), ty: Type::Bool })
+        Ok(Value { code: cat!("(ref.test ", to, " ", v.code, ")"), ty: Type::Bool })
     }
 
     /// `is<I>(x)` of an interface: the table of a class that implements it has a function in the first of its places in `$it`.
     fn is_implementer(&mut self, e: &'a CallExpression<'a>, interface: usize, v: &Value) -> Res<Value> {
         let Some(slot) = self.first_slot(interface) else { return self.fail(e.span, "is<I>(x): an interface without methods says nothing") };
         let Twice { first, again } = self.twice(v, "");
-        let it = format!("(struct.get $VObject.vt $it (struct.get $VObject $vt (ref.cast (ref $VObject) {again})))");
+        let it = cat!("(struct.get $VObject.vt $it (struct.get $VObject $vt (ref.cast (ref $VObject) ", again, ")))");
         if self.units.is_some() {
             // a build by modules: the table of the interface among those of the class (units.rs)
             let found = self.unit_interface_find(&slot, &it);
-            return Ok(Value { code: format!("(if (result i32) (ref.test (ref $VObject) {first}) (then (i32.eqz (ref.is_null {found}))) (else (i32.const 0)))"), ty: Type::Bool });
+            return Ok(Value { code: cat!("(if (result i32) (ref.test (ref $VObject) ", first, ") (then (i32.eqz (ref.is_null ", found, "))) (else (i32.const 0)))"), ty: Type::Bool });
         }
-        let filled = format!("(if (result i32) (ref.test (ref $VObject.it) {it}) (then (i32.eqz (ref.is_null (struct.get $VObject.it ${slot} (ref.cast (ref $VObject.it) {it}))))) (else (i32.const 0)))");
-        Ok(Value { code: format!("(if (result i32) (ref.test (ref $VObject) {first}) (then {filled}) (else (i32.const 0)))"), ty: Type::Bool })
+        let filled = cat!("(if (result i32) (ref.test (ref $VObject.it) ", it, ") (then (i32.eqz (ref.is_null (struct.get $VObject.it $", slot, " (ref.cast (ref $VObject.it) ", it, "))))) (else (i32.const 0)))");
+        Ok(Value { code: cat!("(if (result i32) (ref.test (ref $VObject) ", first, ") (then ", filled, ") (else (i32.const 0)))"), ty: Type::Bool })
     }
 
     /// The variables that [test] tells the class of when it [holds], or when it does not.
@@ -137,11 +137,11 @@ impl<'a> Compiler<'a> {
                 self.now_there(name);
                 continue;
             }
-            let value = format!("(ref.cast (ref ${}) (local.get ${}))", class.name, l.wat);
+            let value = cat!("(ref.cast (ref $", class.name, ") (local.get $", l.wat, "))");
             let narrowed = Local { wat: self.new_name(name), ty: Type::Ref(class), ..l };
             let wasm = self.local_type(&narrowed);
             self.add_to_function(&narrowed.wat, &wasm);
-            code += &self.placed(at, format!("(local.set ${} {value}) ", narrowed.wat));
+            code += &self.placed(at, cat!("(local.set $", narrowed.wat, " ", value, ") "));
             self.frame().scopes.last_mut().expect("a scope is open").insert(name, narrowed);
         }
         Ok(code)

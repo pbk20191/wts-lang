@@ -105,19 +105,25 @@ impl<'a> Compiler<'a> {
 
     /// A class says of a member of a base no less than the base says: no member over one that is private, none less open than the
     /// one it is over; and none extends a class whose constructor is private.
-    pub fn check_access_below(&self) -> Res<()> {
+    pub fn check_access_below(&mut self) -> Res<()> {
         let rank = |a: TSAccessibility| match a {
             TSAccessibility::Public => 2,
             TSAccessibility::Protected => 1,
             TSAccessibility::Private => 0,
         };
+        // each one that is refused is told (Compiler::declared)
+        let mut refused = Vec::new();
         for class in &self.classes {
             let Some(base) = class.base else { continue };
             if let Some(h) = class.decl.heritage.as_ref()
                 && let Some(owner) = self.classes[base].constructor_owner
                 && self.classes[owner].constructor.as_ref().and_then(|k| k.decl.accessibility) == Some(TSAccessibility::Private)
             {
-                return self.fail(h.expression.span(), format!("the constructor of {} is private: no class extends it", self.classes[owner].me.name));
+                refused.push((
+                    self.fail(h.expression.span(), format!("the constructor of {} is private: no class extends it", self.classes[owner].me.name)),
+                    class.decl.id.as_ref().map(|id| id.name.as_str()),
+                    class.decl.span,
+                ));
             }
             for member in &class.decl.body.body {
                 let (key, is_static, said, at) = match member {
@@ -131,13 +137,27 @@ impl<'a> Compiler<'a> {
                 let said = said.unwrap_or(TSAccessibility::Public);
                 let above = &self.classes[above].me.name;
                 if was == TSAccessibility::Private {
-                    return self.fail(at, format!("{name} is private in {above}: a class below it has no member of that name"));
-                }
-                if rank(said) < rank(was) {
-                    return self.fail(at, format!("{name} is {} in {above}: here it is no less", if was == TSAccessibility::Public { "public" } else { "protected" }));
+                    refused.push((self.fail(at, format!("{name} is private in {above}: a class below it has no member of that name")), key_name(key), member.span()));
+                } else if rank(said) < rank(was) {
+                    refused.push((
+                        self.fail(at, format!("{name} is {} in {above}: here it is no less", if was == TSAccessibility::Public { "public" } else { "protected" })),
+                        key_name(key),
+                        member.span(),
+                    ));
                 }
             }
         }
+        for (done, name, at) in refused {
+            self.declared(done, name.as_slice(), at)?;
+        }
         Ok(())
+    }
+}
+
+/// The name of a member, as it is written.
+fn key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
+    match key {
+        PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+        _ => None,
     }
 }

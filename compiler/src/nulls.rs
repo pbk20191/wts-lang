@@ -107,7 +107,7 @@ impl<'a> Compiler<'a> {
             return Ok(Value { code: v.code, ty: inner });
         }
         let shown = self.types.show(&v.ty);
-        self.may_be_null(e.span(), &format!("{} may be null ({shown})", self.src.text_of(e.span())))
+        self.may_be_null(e.span(), &cat!(self.src.text_of(e.span()), " may be null (", shown, ")"))
     }
 
     /// The value of [e], where something is read through it: a field, a method, a place of an array, a call of it.
@@ -130,13 +130,13 @@ impl<'a> Compiler<'a> {
             return Ok(());
         }
         let (from, to) = (self.types.show(from), self.types.show(to));
-        self.may_be_null(at, &format!("{from} given where {to} is needed"))
+        self.may_be_null(at, &cat!(from, " given where ", to, " is needed"))
     }
 
     /// `x!` of a reference: a trap where it is null.
     pub fn surely_there(&mut self, v: Value) -> Value {
         match &v.ty {
-            Type::Opt(inner) => Value { code: format!("(ref.as_non_null {})", v.code), ty: (**inner).clone() },
+            Type::Opt(inner) => Value { code: cat!("(ref.as_non_null ", v.code, ")"), ty: (**inner).clone() },
             _ => v,
         }
     }
@@ -207,7 +207,7 @@ impl<'a> Compiler<'a> {
         let m = member(e)?;
         let (path, ty) = self.steady_path(m.object)?;
         let (_, f) = self.field_of(ty.sure(), m.name)?;
-        f.readonly.then(|| (format!("{path}#{}", f.name), f.ty))
+        f.readonly.then(|| (cat!(path, "#", f.name), f.ty))
     }
 
     /// Whether a test told that the readonly field [name] of [object] is not null.
@@ -215,7 +215,7 @@ impl<'a> Compiler<'a> {
         if !self.frame().there.keys().any(|k| k.contains('#')) {
             return false;
         }
-        self.steady_path(object).is_some_and(|(path, _)| self.frame().there.contains_key(&format!("{path}#{name}")))
+        self.steady_path(object).is_some_and(|(path, _)| self.frame().there.contains_key(&cat!(path, "#", name)))
     }
 
     /// What is known not to be null where [test] [holds]: what is known now, and what the test tells.
@@ -247,7 +247,7 @@ impl<'a> Compiler<'a> {
     /// What was read from a place that starts empty in Wasm (types.rs, loose), where the source says that it is never null:
     /// tested there, so that null goes no further.
     pub fn checked(code: String, ty: &Type) -> String {
-        if ty.is_strict() { format!("(ref.as_non_null {code})") } else { code }
+        if ty.is_strict() { cat!("(ref.as_non_null ", code, ")") } else { code }
     }
 
     /// [object] where an instruction follows that tests for null itself (struct.get, array.set ..): without the test that
@@ -376,7 +376,7 @@ pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, 
             if *end > text.len() {
                 continue; // of a declaration that was written into the file's text here, not in the file
             }
-            let new = if *parentheses { format!("{}({})!{}", &text[..*start], &text[*start..*end], &text[*end..]) } else { format!("{}!{}", &text[..*end], &text[*end..]) };
+            let new = if *parentheses { cat!(&text[..*start], "(", &text[*start..*end], ")!", &text[*end..]) } else { cat!(&text[..*end], "!", &text[*end..]) };
             std::fs::write(path, new).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }

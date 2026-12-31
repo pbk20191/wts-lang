@@ -255,6 +255,58 @@ pub fn runtime_module(throws: bool, looks: bool) -> String {
 
 pub const THROWN: &str = "wts:thrown";
 
+/// How `--export-all` marks what a module writes, in a build by modules: the program's name for it is chosen when all the modules
+/// are known (export_all_names), so this one is no name of the program (it has `#`).
+const ALL: &str = "all#";
+
+/// The export by which a module offers [name] (what it writes, without `$`) to `--export-all`: where it is the module's own, by its
+/// [cross] name (`lib/list.wts#List.push`); a copy of a generic or another part that only this module has, by the name it has here.
+pub fn export_all_key(cross: Option<&str>, name: &str) -> String {
+    match cross {
+        Some(cross) => format!("{ALL}{cross}"),
+        None => format!("{ALL}#{name}"),
+    }
+}
+
+/// Whether [export] is what a module offers to `--export-all` (export_all_key).
+pub fn is_export_all_key(export: &str) -> bool {
+    export.starts_with(ALL)
+}
+
+/// The names that `--export-all` gives the program, for the exports of [modules] (each module's, in the order they are loaded):
+/// for each module, the name of each of its exports that is a program's (the others are not in it). An export of the program keeps
+/// its name; a module's own function has its name in the source (`List.push`), and where that is taken already, the mark of its
+/// file after it, as a build of the whole program marks it (`push@list`, `push@list.2`); a copy of a generic, written by every
+/// module that uses it, has its name once, where it is not taken.
+pub fn export_all_names(modules: &[Vec<String>]) -> Vec<HashMap<String, String>> {
+    let mut taken: HashSet<String> = modules.iter().flatten().filter(|e| !e.contains('#')).cloned().collect();
+    let mut out: Vec<HashMap<String, String>> = vec![HashMap::new(); modules.len()];
+    for (m, exports) in modules.iter().enumerate() {
+        for key in exports {
+            let Some((file, name)) = key.strip_prefix(ALL).filter(|r| !r.starts_with('#')).and_then(|r| r.rsplit_once('#')) else { continue };
+            let stem = Path::new(file).file_stem().unwrap_or_default().to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+            let (head, member) = name.split_once('.').map_or((name, String::new()), |(h, rest)| (h, format!(".{rest}")));
+            let mut chosen = name.to_string();
+            let mut n = 1;
+            while !taken.insert(chosen.clone()) {
+                chosen = if n == 1 { format!("{head}@{stem}{member}") } else { format!("{head}@{stem}.{n}{member}") };
+                n += 1;
+            }
+            out[m].insert(key.clone(), chosen);
+        }
+    }
+    for (m, exports) in modules.iter().enumerate() {
+        for key in exports {
+            let Some(name) = key.strip_prefix(ALL).and_then(|r| r.strip_prefix('#')) else { continue };
+            if taken.insert(name.to_string()) {
+                out[m].insert(key.clone(), name.to_string());
+            }
+        }
+    }
+    out
+}
+
+
 impl<'a> Compiler<'a> {
     /// The file of what stands at [at].
     fn path_at(&self, at: Span) -> &Path {
@@ -425,6 +477,24 @@ impl<'a> Compiler<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_of_export_all() {
+        let s = |all: &[&str]| all.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let a = s(&["all#p/p.wts#make", "all#p/p.wts#P.get", "all##largest@i32", "p/p.wts#make", "run"]);
+        let b = s(&["all#a/list.wts#make", "all#a/list.wts#List.push", "all#a/list.wts#run", "all##largest@i32", "all##only"]);
+        let names = export_all_names(&[a, b]);
+        let get = |m: usize, k: &str| names[m].get(k).cloned();
+        assert_eq!(get(0, "all#p/p.wts#make").as_deref(), Some("make"));
+        assert_eq!(get(0, "all#p/p.wts#P.get").as_deref(), Some("P.get"));
+        assert_eq!(get(1, "all#a/list.wts#make").as_deref(), Some("make@list"), "taken: the mark of its file");
+        assert_eq!(get(1, "all#a/list.wts#run").as_deref(), Some("run@list"), "an export of the program keeps its name");
+        assert_eq!(get(1, "all#a/list.wts#List.push").as_deref(), Some("List.push"));
+        assert_eq!(get(0, "all##largest@i32").as_deref(), Some("largest@i32"));
+        assert_eq!(get(1, "all##largest@i32"), None, "a copy once");
+        assert_eq!(get(1, "all##only").as_deref(), Some("only"));
+        assert_eq!(get(0, "p/p.wts#make"), None);
+    }
+
     use super::*;
 
     #[test]

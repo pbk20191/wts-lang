@@ -55,7 +55,8 @@ turns it off; `wtsc cache clean` empties it; docs/language.md, section 22). `wts
 same cache (`--preset release` for what is handed out); so do the tests, which find in a second `npm test` nearly every module they optimised before.
 `wtsc build --modules main.wts -o out/` builds each folder of the program as a module of its own, keeps each in the cache by itself, and
 writes the modules with the order to load them in (or `-o a.wasm`: joined by wasm-merge). A change inside a body builds that folder's module
-again and no other (docs/language.md, section 22, "A build by modules").
+again and no other; `--export-all` exports what the whole build would, and `--preset dev` optimises each module by itself through
+the cache of `wtsc opt` (docs/language.md, section 22, "A build by modules").
 
 A module runs where Wasm GC does; each feature beyond that is named at the build and is off unless it is: `exceptions`, `jsString`,
 `threads`, `memory64`, `multiMemory`, `relaxedSimd`, `jspi` .. (docs/language.md has the table with the browsers).

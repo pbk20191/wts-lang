@@ -28,7 +28,7 @@ pub struct Constraint<'a> {
     said: &'a TSType<'a>,
     ty: Type,
     env: Env<'a>,
-    at: Span,
+    pub at: Span,
 }
 
 #[derive(Clone, Copy)]
@@ -378,7 +378,7 @@ impl<'a> Compiler<'a> {
         }
         let shown: Vec<_> = types.iter().map(|t| self.types.show(t)).collect();
         // a name of the text format has no brackets
-        let name = format!("{base}<{}>", shown.join("|").replace("[]", ".array"));
+        let name = cat!(base, "<", shown.join("|").replace("[]", ".array"), ">");
         if let Some(&c) = self.class_ids.get(name.as_str()) {
             return Ok(Instance::Class(self.classes[c].me.clone()));
         }

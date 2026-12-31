@@ -597,9 +597,15 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
 - **All that is wrong, at once.** A refusal a line, what is met first first: what is read off the text before anything is translated (null given, a field
   left without a value, members of two enums), then each variable at the top, function, method and constructor, and each statement in one; then what the
   readings of the generics and of the sides not taken find, each place once. A statement that is refused is passed over, and a later one that reads what it
-  declared or assigned is not refused for that again; nor is the translation of a declaration in which something was found before. What is wrong with the
-  declarations themselves (a class, the type of a parameter) stops the build there. At most 20 are told, and how many more there are. The language
-  server is told the same lines.
+  declared or assigned is not refused for that again; nor is the translation of a declaration in which something was found before. A declaration that is
+  refused (a class whose base is no class, a field or parameter of a type that is not in the subset, a member that is not one) is told, and the build goes on
+  without it: what names it later (the function, the class, the member, `new C(..)`, `o[i]` of a class whose index is refused, a class below one whose base
+  is refused) is not refused for that again. So is what is wrong with how the classes go together: a field that a base has already, an override that
+  does not say so or overrides nothing, one of other types, a class that does not have what its interface or its abstract base asks for (it is then
+  read as one that does not implement that interface, and what makes one is not refused again), a member less public than above. The classes are linked as
+  if each were written as it has to be. What still stops the build: a class or interface that extends itself, an import or a name that is not
+  found, the copies of a generic that have no end, what is wrong with the enums and constants, with the memories, the classes shared with another
+  module and the binaries of `--wasm`. At most 20 are told, and how many more there are. The language server is told the same lines.
 - **The cache of builds.** `wtsc build` keeps what it makes in `.wts-cache/`, in the folder of the first file given, and the same build again is read back
   from there: the same module to the byte, without parsing a file. It is found by the compiler itself, the arguments, the binaries of `--wasm`, and the texts of
   every file the build read, the standard library's too; for those it keeps the graph of the last build, each file with the hash of its text and what it
@@ -672,7 +678,21 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   | by modules joined, one body changed | 0.24 s (wasm-merge alone: 0.12 s) |
   | by modules to a folder, a signature changed | 0.24 s: the module and those that import it |
 
-  Not yet: `--export-all`.
+  With `--export-all` every function that a module writes is an export of the program, by the name that a build of the whole program gives
+  it: each module offers what it writes under a name with `#`, and when all are known each is given its name (one that two files have: the
+  second with the mark of its file, `make@list`; a copy of a generic, written by several modules, once). So `-o out/` and `-o a.wasm` export
+  the same as `wtsc build --export-all`.
+
+  `--preset dev` puts each module through `wasm-opt` by itself (the features and `-O1`) before it is written or joined, and through the cache
+  of `wtsc opt`: a module that did not change is read back from `.wts-cache/v1/opt/` and not optimised again. `--preset release` is for a
+  module that is whole: the modules are joined, and the program goes through `wasm-opt` with the line of a release (and the same cache); with
+  `-o out/` it is refused. `--wasm-opt=<path>`, env `WASM_OPT`, or the one beside `wasm-merge`.
+
+  | The same program, `--preset dev`, one body changed (cloud, 4 cores, median of 5) | Time |
+  |---|---|
+  | built whole, then `wtsc opt --preset dev` | 0.62 s (`wasm-opt` sees a new module) |
+  | by modules joined | 0.25 s (one module optimised again) |
+  | by modules to a folder | 0.16 s (nothing changed: 0.08 s) |
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.
 
   ```json

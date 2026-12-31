@@ -57,7 +57,7 @@ impl Type {
 
     /// Whether `code`, of this `Maybe`, is null.
     fn test_null(&self, code: &str) -> String {
-        if self.is_pair() { format!("(i32.eqz (v128.any_true {code}))") } else { format!("(i64.eqz {code})") }
+        if self.is_pair() { cat!("(i32.eqz (v128.any_true ", code, "))") } else { cat!("(i64.eqz ", code, ")") }
     }
 
     /// A type that says for both sides of `c ? a : b` what they become.
@@ -74,13 +74,13 @@ fn wrapped(code: &str, of: &Type) -> String {
     match of {
         Type::F64 => match written::<f64>(code, "(f64") {
             Some(x) if !x.is_nan() => format!("(v128.const i64x2 {} 1)", x.to_bits() as i64),
-            _ => format!("(i64x2.replace_lane 1 (f64x2.splat {code}) (i64.const 1))"),
+            _ => cat!("(i64x2.replace_lane 1 (f64x2.splat ", code, ") (i64.const 1))"),
         },
         Type::I64 => match written::<i64>(code, "(i64") {
             Some(n) => format!("(v128.const i64x2 {n} 1)"),
-            None => format!("(i64x2.replace_lane 1 (i64x2.splat {code}) (i64.const 1))"),
+            None => cat!("(i64x2.replace_lane 1 (i64x2.splat ", code, ") (i64.const 1))"),
         },
-        Type::F32 => wrapped(&format!("(i32.reinterpret_f32 {code})"), &Type::I32),
+        Type::F32 => wrapped(&cat!("(i32.reinterpret_f32 ", code, ")"), &Type::I32),
         _ => match written::<i32>(code, "(i32") {
             Some(n) => format!("(i64.const {})", i64::from(n as u32) | THERE),
             None => format!("(i64.or (i64.extend_i32_u {code}) (i64.const {THERE}))"),
@@ -90,10 +90,10 @@ fn wrapped(code: &str, of: &Type) -> String {
 
 fn unwrapped(code: &str, of: &Type) -> String {
     match of {
-        Type::F64 => format!("(f64x2.extract_lane 0 {code})"),
-        Type::I64 => format!("(i64x2.extract_lane 0 {code})"),
-        Type::F32 => format!("(f32.reinterpret_i32 (i32.wrap_i64 {code}))"),
-        _ => format!("(i32.wrap_i64 {code})"),
+        Type::F64 => cat!("(f64x2.extract_lane 0 ", code, ")"),
+        Type::I64 => cat!("(i64x2.extract_lane 0 ", code, ")"),
+        Type::F32 => cat!("(f32.reinterpret_i32 (i32.wrap_i64 ", code, "))"),
+        _ => cat!("(i32.wrap_i64 ", code, ")"),
     }
 }
 
@@ -121,8 +121,8 @@ impl<'a> Compiler<'a> {
             return v;
         }
         let t = self.temp(&v.ty);
-        let test = v.ty.test_null(&format!("(local.tee ${t} {})", v.code));
-        number(Value { code: format!("(if (result {}) {test} (then (unreachable)) (else (local.get ${t})))", v.ty.maybe_wasm()), ty: v.ty })
+        let test = v.ty.test_null(&cat!("(local.tee $", t, " ", v.code, ")"));
+        number(Value { code: cat!("(if (result ", v.ty.maybe_wasm(), ") ", test, " (then (unreachable)) (else (local.get $", t, ")))"), ty: v.ty })
     }
 
     /// `a === b` where one side may be null.
@@ -130,26 +130,26 @@ impl<'a> Compiler<'a> {
         let of = if l.ty.is_maybe() { l.ty.clone() } else { r.ty.clone() };
         let (l_null, r_null) = (l.ty.is_null() || l.code == of.maybe_null(), r.ty.is_null() || r.code == of.maybe_null());
         let (l, r) = (coerced(l, &of), coerced(r, &of));
-        let alike = |a: &str, b: &str| if of.is_pair() { format!("(i64x2.all_true (i64x2.eq {a} {b}))") } else { format!("(i64.eq {a} {b})") };
+        let alike = |a: &str, b: &str| if of.is_pair() { cat!("(i64x2.all_true (i64x2.eq ", a, " ", b, "))") } else { cat!("(i64.eq ", a, " ", b, ")") };
         let code = if l_null || r_null {
             of.test_null(if l_null { &r.code } else { &l.code })
         } else if !matches!(of.number_in(), Type::F64 | Type::F32) {
             alike(&l.code, &r.code)
         } else {
             let (a, b) = (self.temp(&of), self.temp(&of));
-            let (at_a, at_b) = (format!("(local.get ${a})"), format!("(local.get ${b})"));
+            let (at_a, at_b) = (cat!("(local.get $", a, ")"), cat!("(local.get $", b, ")"));
             let number = of.number_in();
             format!(
                 "(if (result i32) (i32.or {} {}) (then {}) (else ({}.eq {} {})))",
-                of.test_null(&format!("(local.tee ${a} {})", l.code)),
-                of.test_null(&format!("(local.tee ${b} {})", r.code)),
+                of.test_null(&cat!("(local.tee $", a, " ", l.code, ")")),
+                of.test_null(&cat!("(local.tee $", b, " ", r.code, ")")),
                 alike(&at_a, &at_b),
                 number.kind(),
                 unwrapped(&at_a, number),
                 unwrapped(&at_b, number)
             )
         };
-        Value { code: if same { code } else { format!("(i32.eqz {code})") }, ty: Type::Bool }
+        Value { code: if same { code } else { cat!("(i32.eqz ", code, ")") }, ty: Type::Bool }
     }
 
     /// `a ?? b` for a number; [end]: where the chain `a` goes when it ends early, [done]: the end of all.
@@ -164,12 +164,12 @@ impl<'a> Compiler<'a> {
         let b = coerced(b, &ty);
         let some = if a.ty.is_maybe() {
             let t = self.temp(&a.ty);
-            let kept = coerced(Value { code: format!("(local.get ${t})"), ty: a.ty.clone() }, &ty);
-            format!("(if {} (then) (else (br {done} {})))", a.ty.test_null(&format!("(local.tee ${t} {})", a.code)), kept.code)
+            let kept = coerced(Value { code: cat!("(local.get $", t, ")"), ty: a.ty.clone() }, &ty);
+            cat!("(if ", a.ty.test_null(&format!("(local.tee ${t} {})", a.code)), " (then) (else (br ", done, " ", kept.code, ")))")
         } else {
-            format!("(br {done} {})", coerced(a, &ty).code)
+            cat!("(br ", done, " ", coerced(a, &ty).code, ")")
         };
-        let some = end.map_or(some.clone(), |end| format!("(block {end} {some})"));
-        Ok(Value { code: format!("(block {done} (result {}) {some} {})", self.types.wasm(&ty), b.code), ty })
+        let some = end.map_or(some.clone(), |end| cat!("(block ", end, " ", some, ")"));
+        Ok(Value { code: cat!("(block ", done, " (result ", self.types.wasm(&ty), ") ", some, " ", b.code, ")"), ty })
     }
 }

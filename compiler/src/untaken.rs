@@ -84,7 +84,8 @@ impl<'a> Compiler<'a> {
             return;
         }
         // what names what: by the function or class of the top of a file that the name stands in (None: outside of them)
-        let mut taken: Vec<(Rc<str>, Option<Rc<str>>)> = Vec::new();
+        // each pair once: a name is named many times in one function
+        let mut taken: HashSet<(Rc<str>, Option<Rc<str>>)> = HashSet::default();
         let mut from = 0;
         for (end, owner) in ends {
             let owner = owner.and_then(|id| self.unique(id.name.as_str(), id.span));

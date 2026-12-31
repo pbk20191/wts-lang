@@ -99,7 +99,7 @@ fn local_read(code: &str) -> Option<&str> {
 /// Whether [code] may be written a second time after [between] ran: a local that is not set there, or a number.
 fn is_repeatable(code: &str, between: &str) -> bool {
     match local_read(code) {
-        Some(name) => !between.contains(&format!("(local.set ${name} ")) && !between.contains(&format!("(local.tee ${name} ")),
+        Some(name) => !between.contains(&cat!("(local.set $", name, " ")) && !between.contains(&cat!("(local.tee $", name, " ")),
         None => code.starts_with("(i32.const ") && code.matches('(').count() == 1,
     }
 }
@@ -116,7 +116,7 @@ impl<'a> Compiler<'a> {
             return Twice { first: v.code.clone(), again: v.code.clone() };
         }
         let t = self.temp(&v.ty);
-        Twice { first: format!("(local.tee ${t} {})", v.code), again: format!("(local.get ${t})") }
+        Twice { first: cat!("(local.tee $", t, " ", v.code, ")"), again: cat!("(local.get $", t, ")") }
     }
 
     fn held(&mut self, v: Value, reads: bool, between: &str) -> Twice {
@@ -168,11 +168,11 @@ impl<'a> Compiler<'a> {
         }
         let op = if u.operator == UpdateOperator::Increment { "add" } else { "sub" };
         let old = (keep == Keep::Old).then(|| self.temp(&now.ty));
-        let read = old.as_ref().map_or(now.code.clone(), |t| format!("(local.tee ${t} {})", now.code));
+        let read = old.as_ref().map_or(now.code.clone(), |t| cat!("(local.tee $", t, " ", now.code, ")"));
         let v = Value { code: format!("({t}.{op} {read} ({t}.const 1))", t = now.ty.kind()), ty: now.ty.clone() };
         let Some(old) = old else { return self.store(target, u.span, v, keep) };
         let set = self.store(target, u.span, v, Keep::Nothing)?;
-        Ok(Value { code: format!("(block (result {}) {} (local.get ${old}))", now.ty.kind(), set.code), ty: now.ty })
+        Ok(Value { code: cat!("(block (result ", now.ty.kind(), ") ", set.code, " (local.get $", old, "))"), ty: now.ty })
     }
 
     /// Finds a place. [reads]: it is read too, before it is set.
@@ -187,7 +187,7 @@ impl<'a> Compiler<'a> {
 
     fn name_target(&mut self, n: &'a IdentifierReference<'a>) -> Res<Target<'a>> {
         let name = n.name.as_str();
-        let is_const = format!("{name} is a const: it is not assigned to");
+        let is_const = cat!(name, " is a const: it is not assigned to");
         if let Some(l) = self.find(name)? {
             if l.constant {
                 return self.fail(n.span, is_const);
@@ -231,7 +231,7 @@ impl<'a> Compiler<'a> {
             if field.readonly {
                 let owner = &self.classes[field.owner].me;
                 let inside = self.frames.last().is_some_and(|f| f.constructs == Some(owner.id)) && self.src.text_of(strip(m.object).span()) == "this";
-                let place = if inside { "by a statement of the constructor itself (not inside an if or a loop)".into() } else { format!("in the constructor of {}", owner.name) };
+                let place = if inside { "by a statement of the constructor itself (not inside an if or a loop)".into() } else { cat!("in the constructor of ", owner.name) };
                 return self.fail(at, format!("{} is readonly: it is set {place}", field.name));
             }
             let object = self.held(object, reads, "");
@@ -296,7 +296,7 @@ impl<'a> Compiler<'a> {
             }
             Where::Global(name) => self.read_global(&self.globals[self.global_ids[name]]),
             // a field may be one that the struct is made with: the test is then of what is never null, and costs a compare
-            Where::Field { class, name, pack, object } => Self::checked(format!("(struct.get{} ${class} ${name} {})", Pack::how(*pack), object.again), &t.ty),
+            Where::Field { class, name, pack, object } => Self::checked(cat!("(struct.get", Pack::how(*pack), " $", class, " $", name, " ", object.again, ")"), &t.ty),
             Where::Element { elem, array, index } => return Ok(self.element(elem, &array.again, &index.again)),
             Where::Asked { interface, name, object } => {
                 let object = Value { code: object.again.clone(), ty: Type::Interface(interface.clone()) };
@@ -318,7 +318,7 @@ impl<'a> Compiler<'a> {
     /// `array.get`, with the sign that a packed place has.
     pub fn element(&mut self, elem: &Rc<Elem>, array: &str, index: &str) -> Value {
         let (how, array) = (Pack::how(elem.pack), Self::untested(array));
-        let code = format!("(array.get{how} {} {array} {index})", self.types.array(elem));
+        let code = cat!("(array.get", how, " ", self.types.array(elem), " ", array, " ", index, ")");
         // a place of an array of another module is as its type says: never empty where that says never null
         Value { code: if elem.outer.is_some() { code } else { Self::checked(code, &elem.ty) }, ty: elem.ty.clone() }
     }
@@ -335,25 +335,27 @@ impl<'a> Compiler<'a> {
         if let (Where::Local(l), Keep::New) = (&t.place, keep)
             && !l.cell
         {
-            let code = format!("(local.tee ${} {})", l.wat, v.code);
+            let code = cat!("(local.tee $", l.wat, " ", v.code, ")");
             return Ok(Value { code: if t.ty.is_opt() && !given.is_opt() { Self::checked(code, &given) } else { code }, ty: given });
         }
         let kept = (keep == Keep::New).then(|| self.temp(&given));
-        let v = kept.as_ref().map_or(v.code.clone(), |t| format!("(local.tee ${t} {})", v.code));
+        let v = kept.as_ref().map_or(v.code.clone(), |t| cat!("(local.tee $", t, " ", v.code, ")"));
         let set = match &t.place {
             Where::Local(l) => self.write_local(l, &v),
-            Where::Global(name) => format!("(global.set ${name} {v})"),
-            Where::Field { class, name, object, .. } if self.foreign_never_null(class, name) => format!("(struct.set ${class} ${name} {} (ref.as_non_null {v}))", object.first),
-            Where::Field { class, name, object, .. } => format!("(struct.set ${class} ${name} {} {v})", Self::untested(&object.first)),
-            Where::Element { elem, array, index } => format!("(array.set {} {} {} {v})", self.types.array(elem), Self::untested(&array.first), index.first),
+            Where::Global(name) => cat!("(global.set $", name, " ", v, ")"),
+            Where::Field { class, name, object, .. } if self.foreign_never_null(class, name) => {
+                cat!("(struct.set $", class, " $", name, " ", object.first, " (ref.as_non_null ", v, "))")
+            }
+            Where::Field { class, name, object, .. } => cat!("(struct.set $", class, " $", name, " ", Self::untested(&object.first), " ", v, ")"),
+            Where::Element { elem, array, index } => cat!("(array.set ", self.types.array(elem), " ", Self::untested(&array.first), " ", index.first, " ", v, ")"),
             Where::Asked { interface, name, object } => self.interface_set(interface, &object.first, name, &v),
             Where::Memory { class, slot, address } => self.store_slot(*class, slot, &address.first, &v, at)?,
             Where::Setter { class, set, object, index, .. } => {
-                let args = index.as_ref().map_or(v.clone(), |i| format!("{} {v}", i.first));
+                let args = index.as_ref().map_or(v.clone(), |i| cat!(i.first, " ", v));
                 self.method_call(class, set, &Value { code: object.first.clone(), ty: Type::Ref(class.clone()) }, &args).code
             }
         };
         let Some(kept) = kept else { return Ok(Value { code: set, ty: Type::Void }) };
-        Ok(Value { code: format!("(block (result {}) {set} (local.get ${kept}))", self.types.wasm(&given)), ty: given })
+        Ok(Value { code: cat!("(block (result ", self.types.wasm(&given), ") ", set, " (local.get $", kept, "))"), ty: given })
     }
 }

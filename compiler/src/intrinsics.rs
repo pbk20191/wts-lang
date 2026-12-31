@@ -80,7 +80,7 @@ impl<'a> Compiler<'a> {
         for (n, (arg, ty)) in args[1..].iter().zip(&places).enumerate() {
             if count == 3 && n == 1 {
                 let empty = if elem.pack.is_some() { "(i32.const 0)".to_string() } else { self.types.zero_of(&elem.ty) };
-                code = format!("{code} {empty}");
+                code = cat!(code, " ", empty);
             }
             let v = self.expr(arg, Some(ty))?;
             // array.copy goes from one array type to another where the places hold the same: out of one of another module, and
@@ -93,11 +93,11 @@ impl<'a> Compiler<'a> {
                 Type::Array(a) if other => from = self.types.array(a),
                 _ => self.check_fits(arg.span(), ty, &v.ty)?,
             }
-            code = format!("{code} {}", v.code);
+            code = cat!(code, " ", v.code);
         }
         let n = self.types.array(&elem);
-        let instruction = if count == 5 { format!("array.copy {n} {from}") } else { format!("array.fill {n}") };
-        Ok(Some(Value { code: format!("({instruction} {code})"), ty: Type::Void }))
+        let instruction = if count == 5 { cat!("array.copy ", n, " ", from) } else { cat!("array.fill ", n) };
+        Ok(Some(Value { code: cat!("(", instruction, " ", code, ")"), ty: Type::Void }))
     }
 
     pub fn call_intrinsic(&mut self, e: &'a CallExpression<'a>, name: &str) -> Res<Option<Value>> {
@@ -113,14 +113,14 @@ impl<'a> Compiler<'a> {
                 return self.fail(e.span, format!("{name}(a, b) takes two i32 or two i64"));
             }
             let ty = if matches!(shape, Shape::Compares) { Type::Bool } else { a.ty.clone() };
-            return Ok(Some(Value { code: format!("({}.{op} {} {})", a.ty.kind(), a.code, b.code), ty }));
+            return Ok(Some(Value { code: cat!("(", a.ty.kind(), ".", op, " ", a.code, " ", b.code, ")"), ty }));
         }
         let want = if let Shape::Changes(from, _) = &shape { Some(from) } else { None };
         let v = self.expr(args[0], want).map(crate::maybe::number)?;
         let (code, ty) = match shape {
             Shape::Changes(from, to) => {
                 self.check_fits(args[0].span(), &from, &v.ty)?;
-                (format!("({op} {})", v.code), to)
+                (cat!("(", op, " ", v.code, ")"), to)
             }
             Shape::Unsigned(to) => {
                 if !v.ty.is_number() {
@@ -129,11 +129,11 @@ impl<'a> Compiler<'a> {
                 let (t, f) = (to.kind(), v.ty.kind());
                 let code = match (&to, &v.ty) {
                     _ if to.same_kind(&v.ty) => v.code,
-                    (Type::I64, Type::I32) => format!("(i64.extend_i32_u {})", v.code),
-                    (Type::I32, Type::I64) => format!("(i32.wrap_i64 {})", v.code),
+                    (Type::I64, Type::I32) => cat!("(i64.extend_i32_u ", v.code, ")"),
+                    (Type::I32, Type::I64) => cat!("(i32.wrap_i64 ", v.code, ")"),
                     _ if !to.is_whole() && !v.ty.is_whole() => return self.fail(e.span, format!("{name}(x) is for a whole number: {t}(x) changes this one")),
-                    _ if to.is_whole() => format!("({t}.trunc_sat_{f}_u {})", v.code),
-                    _ => format!("({t}.convert_{f}_u {})", v.code),
+                    _ if to.is_whole() => cat!("(", t, ".trunc_sat_", f, "_u ", v.code, ")"),
+                    _ => cat!("(", t, ".convert_", f, "_u ", v.code, ")"),
                 };
                 (code, to)
             }
@@ -141,7 +141,7 @@ impl<'a> Compiler<'a> {
                 if !v.ty.is_whole() {
                     return self.fail(e.span, format!("{name}(x) takes an i32 or an i64"));
                 }
-                (format!("({}.{op} {})", v.ty.kind(), v.code), v.ty)
+                (cat!("(", v.ty.kind(), ".", op, " ", v.code, ")"), v.ty)
             }
         };
         Ok(Some(Value { code, ty }))
@@ -164,7 +164,7 @@ impl<'a> Compiler<'a> {
                     let (a, b) = (self.types.show(&a.ty), self.types.show(&b.ty));
                     return self.fail(e.span, format!("Math.{name} of {a} and {b}: both are f64 or both f32"));
                 }
-                (a.ty, format!("{} {}", a.code, b.code))
+                (a.ty, cat!(a.code, " ", b.code))
             }
             [a, ..] => {
                 let v = self.expr(a, Some(&Type::F64))?;
@@ -175,6 +175,6 @@ impl<'a> Compiler<'a> {
         if ty.is_whole() || !ty.is_number() {
             return self.fail(e.span, "Math takes f64 or f32");
         }
-        Ok(Value { code: format!("({}.{name} {args})", ty.kind()), ty })
+        Ok(Value { code: cat!("(", ty.kind(), ".", name, " ", args, ")"), ty })
     }
 }

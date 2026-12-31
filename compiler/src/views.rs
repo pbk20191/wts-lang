@@ -269,7 +269,7 @@ impl<'a> Compiler<'a> {
         };
         match (index, self.memories.len()) {
             (Some(_), 1) => Ok(String::new()),
-            (Some(i), _) => Ok(format!(" ${}", self.memories[i].name())),
+            (Some(i), _) => Ok(cat!(" $", self.memories[i].name())),
             (None, 0) => self.fail(at, crate::outside::NO_MEMORY),
             (None, _) => self.fail(c.decl.span, "there are several memories: @view(16, memory) says which, by its name in this file"),
         }
@@ -281,12 +281,12 @@ impl<'a> Compiler<'a> {
             (base, more) if more.checked_add(slot.offset).is_some() => (base, more + slot.offset),
             _ => (address, slot.offset),
         };
-        let (instruction, _, _) = access(&format!("load_{kind}")).expect("a kind that is loaded");
-        let load = format!("({instruction}{}{} {address})", self.memory_of(class, at)?, if offset == 0 { String::new() } else { format!(" offset={offset}") });
+        let (instruction, _, _) = access(&cat!("load_", kind)).expect("a kind that is loaded");
+        let load = cat!("(", instruction, self.memory_of(class, at)?, if offset == 0 { String::new() } else { format!(" offset={offset}") }, " ", address, ")");
         let code = match convert {
             Convert::Nothing => load,
-            Convert::Promote => format!("(f64.promote_f32 {load})"),
-            Convert::Truth => format!("(i32.ne {load} (i32.const 0))"),
+            Convert::Promote => cat!("(f64.promote_f32 ", load, ")"),
+            Convert::Truth => cat!("(i32.ne ", load, " (i32.const 0))"),
         };
         Ok(Value { code, ty: ty.clone() })
     }
@@ -297,9 +297,9 @@ impl<'a> Compiler<'a> {
             (base, more) if more.checked_add(slot.offset).is_some() => (base, more + slot.offset),
             _ => (address, slot.offset),
         };
-        let (instruction, _, _) = access(&format!("store_{kind}")).expect("a kind that is stored");
-        let value = if matches!(convert, Convert::Promote) { format!("(f32.demote_f64 {value})") } else { value.into() };
-        Ok(format!("({instruction}{}{} {address} {value})", self.memory_of(class, at)?, if offset == 0 { String::new() } else { format!(" offset={offset}") }))
+        let (instruction, _, _) = access(&cat!("store_", kind)).expect("a kind that is stored");
+        let value = if matches!(convert, Convert::Promote) { cat!("(f32.demote_f64 ", value, ")") } else { value.into() };
+        Ok(cat!("(", instruction, self.memory_of(class, at)?, if offset == 0 { String::new() } else { format!(" offset={offset}") }, " ", address, " ", value, ")"))
     }
 
     /// `v.x`, a field.
@@ -322,10 +322,10 @@ impl<'a> Compiler<'a> {
             Some(by) => further(&v.code, by, wide),
             None => {
                 // the row is an i32 in both; in a memory of 64 bits it is widened before it is multiplied
-                let row = if wide { format!("(i64.extend_i32_s {})", index.code) } else { index.code };
+                let row = if wide { cat!("(i64.extend_i32_s ", index.code, ")") } else { index.code };
                 let by = if stride == 1 { row } else { format!("({t}.mul {row} ({t}.const {stride}))") };
                 let (base, offset) = parts(&v.code);
-                further(&format!("({t}.add {base} {by})"), offset, wide)
+                further(&cat!("(", t, ".add ", base, " ", by, ")"), offset, wide)
             }
         };
         Ok((ty, slot, address))
@@ -415,10 +415,10 @@ impl<'a> Compiler<'a> {
         if !checks() {
             return None;
         }
-        let local = self.new_name(&format!("{view}.count"));
+        let local = self.new_name(&cat!(view, ".count"));
         self.add_to_function(&local, "i32");
-        self.frame().counts.insert(view.into(), format!("(local.get ${local})"));
-        Some(format!("(local.set ${local} {count})"))
+        self.frame().counts.insert(view.into(), cat!("(local.get $", local, ")"));
+        Some(cat!("(local.set $", local, " ", count, ")"))
     }
 
     /// [index], of a row of [view]: with --debug-checks it stops the module when there is no such row, and leaves index and count in two

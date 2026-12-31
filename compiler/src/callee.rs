@@ -51,8 +51,8 @@ impl<'a> Compiler<'a> {
     pub fn call_callee(&mut self, e: &'a CallExpression<'a>, name: &'a str) -> Res<Option<Value>> {
         let Some((callee, held)) = self.callee_named(name, e.span)? else { return Ok(None) };
         let mut args = self.arg_list(e.span, callee.signature.params.iter(), &e.arguments)?;
-        args.extend(held.iter().map(|l| format!("(local.get ${l})")));
-        Ok(Some(Value { code: format!("(call ${} {})", callee.wat, args.join(" ")), ty: callee.signature.ret.clone() }))
+        args.extend(held.iter().map(|l| cat!("(local.get $", l, ")")));
+        Ok(Some(Value { code: cat!("(call $", callee.wat, " ", args.join(" "), ")"), ty: callee.signature.ret.clone() }))
     }
 
     /// `f` where a value is needed: there is none.
@@ -85,7 +85,7 @@ impl<'a> Compiler<'a> {
             let (callee, code) = match given {
                 Expression::ArrowFunctionExpression(arrow) => self.lifted(arrow, &wanted)?,
                 Expression::Identifier(id) => match self.callee_named(id.name.as_str(), id.span)? {
-                    Some((callee, held)) => (callee, held.iter().map(|l| format!("(local.get ${l})")).collect::<Vec<_>>().join(" ")),
+                    Some((callee, held)) => (callee, held.iter().map(|l| cat!("(local.get $", l, ")")).collect::<Vec<_>>().join(" ")),
                     None if self.find(id.name.as_str())?.is_none() && self.unique(id.name.as_str(), id.span).is_some_and(|n| self.function_ids.contains_key(&n)) => {
                         (self.callee_function(id, &wanted)?, String::new())
                     }
@@ -103,7 +103,7 @@ impl<'a> Compiler<'a> {
         if keys.is_empty() {
             return Ok(None);
         }
-        let name: Rc<str> = format!("{base_name}@{}", keys.join("@")).into();
+        let name: Rc<str> = cat!(base_name, "@", keys.join("@")).into();
         let id = match self.function_ids.get(&name) {
             Some(&id) => id,
             None => {
@@ -121,7 +121,7 @@ impl<'a> Compiler<'a> {
         }
         let args = self.given(e.span, &params, &e.arguments)?;
         let after = if matches!(ty, Type::Never) { " (unreachable)" } else { "" };
-        Ok(Some(Value { code: format!("(call ${name} {}){after}", args.join(" ")), ty }))
+        Ok(Some(Value { code: cat!("(call $", name, " ", args.join(" "), ")", after), ty }))
     }
 
     /// A function given as a type parameter is called by its name, or by its own type: so one that takes null too, or never
@@ -164,7 +164,7 @@ impl<'a> Compiler<'a> {
                 let n = self.types.signature(s);
                 (s.clone(), (format!("(call_ref $fn.{n}.t (local.get $held)"), format!("(struct.get $clo.{n} $f (local.get $held)))")))
             }
-            Type::Bare(s) if s.outer.is_none() => (s.clone(), (format!("(call_ref {}", self.types.bare_type(s)), "(local.get $held))".to_string())),
+            Type::Bare(s) if s.outer.is_none() => (s.clone(), (cat!("(call_ref ", self.types.bare_type(s)), "(local.get $held))".to_string())),
             _ => return self.fail(given.span(), "a function is needed here: an arrow function, a function by its name, or a function value"),
         };
         self.check_called(given.span(), wanted, &signature)?;
@@ -201,8 +201,8 @@ impl<'a> Compiler<'a> {
         let mut me = self.frames.pop().expect("the function's own frame");
         let (code, ret) = body?;
         for c in &me.captures {
-            heads.push(format!("(param ${} {})", c.wat, c.wasm));
-            let local = format!("(local ${} {})", c.wat, c.wasm);
+            heads.push(cat!("(param $", c.wat, " ", c.wasm, ")"));
+            let local = cat!("(local $", c.wat, " ", c.wasm, ")");
             me.locals.retain(|l| *l != local);
         }
         let signature = Rc::new(Signature { params: params.into_iter().map(|p| p.ty).collect(), ret, outer: None });
@@ -214,7 +214,7 @@ impl<'a> Compiler<'a> {
             me.locals.join(" "),
             if signature.ret.is_void() { "" } else { "(unreachable)" },
         );
-        let taken: Vec<_> = me.captures.iter().map(|c| format!("(local.get ${})", c.from)).collect();
+        let taken: Vec<_> = me.captures.iter().map(|c| cat!("(local.get $", c.from, ")")).collect();
         let callee = Callee { wat: format!("lambda.{id}"), signature, captures: me.captures.iter().map(|c| c.wasm.clone()).collect() };
         Ok((Rc::new(callee), taken.join(" ")))
     }
