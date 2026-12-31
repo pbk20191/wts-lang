@@ -384,8 +384,9 @@ impl<'a> Compiler<'a> {
             _ => self.interfaces.iter().find(|i| i.me.name == class.name).map_or(Span::default(), |i| i.decl.span),
         };
         let name = without_marks(&self.cross_name(at, &class.name));
-        let hash = crate::cache::sha256(name.as_bytes());
-        let n = u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]]) & 0x7fff_ffff;
+        // FNV-1a: the cache's hash is not in the compiler of the browser
+        let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+        let n = ((hash >> 32) ^ hash) as u32 & 0x7fff_ffff;
         (n | 1 << 20) as i32
     }
 
