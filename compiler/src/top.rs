@@ -54,11 +54,11 @@ impl<'a> Compiler<'a> {
             }
             let told = self.errors.len();
             out.extend(self.keep(line));
-            // the first of these that is refused is told before what the classes said (after what was read off the text before them):
+            // the first of these that is refused is told before what the classes said (after what was told before the translation):
             // so the build has always told it
             if self.errors.len() > told && !std::mem::replace(&mut refused, true) {
                 let first = self.errors.pop().expect("one was told");
-                self.errors.insert(self.early.len().min(self.errors.len()), first);
+                self.errors.insert(self.told_before.min(self.errors.len()), first);
             }
             self.full.insert(g.name.clone());
         }

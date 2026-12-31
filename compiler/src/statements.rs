@@ -72,11 +72,26 @@ impl<'a> Compiler<'a> {
         self.awaiting.truncate(awaiting);
         let mut names = Names::default();
         names.visit_statement(s);
-        let again = names.read.iter().chain(&names.written).any(|n| self.poisoned.contains(n)) || self.is_early(s.span());
+        let again = names.read.iter().chain(&names.written).any(|n| self.poisoned.contains(n))
+            || (!self.broken.is_empty() && names.read.iter().chain(&names.members).any(|n| self.broken.contains(n)))
+            || self.is_early(s.span());
         if !again && !self.errors.contains(&message) {
             self.errors.push(message);
         }
         self.poisoned.extend(names.written);
+        // what its test would have known of a variable (not null, of a class) is not known after it: what reads that is not told
+        let test = match s {
+            Statement::IfStatement(s) => Some(&s.test),
+            Statement::WhileStatement(s) => Some(&s.test),
+            Statement::DoWhileStatement(s) => Some(&s.test),
+            Statement::ForStatement(s) => s.test.as_ref(),
+            _ => None,
+        };
+        if let Some(test) = test {
+            let mut read = Names::default();
+            read.visit_expression(test);
+            self.poisoned.extend(read.read);
+        }
         if self.hints.is_some()
             && let Statement::ExpressionStatement(e) = s
         {
@@ -513,6 +528,8 @@ impl<'a> Compiler<'a> {
 struct Names<'a> {
     written: Vec<&'a str>,
     read: Vec<&'a str>,
+    /// The members it names: `o.x`.
+    members: Vec<&'a str>,
     /// How many functions are around what is visited, inside the statement.
     inside: usize,
 }
@@ -526,6 +543,20 @@ impl<'a> Visit<'a> for Names<'a> {
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         self.read.push(id.name.as_str());
+    }
+
+    fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+        self.members.push(m.property.name.as_str());
+        walk::walk_static_member_expression(self, m);
+    }
+
+    fn visit_super(&mut self, _: &Super) {
+        self.members.push("super");
+    }
+
+    fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+        self.members.push("[]");
+        walk::walk_computed_member_expression(self, m);
     }
 
     fn visit_simple_assignment_target(&mut self, t: &SimpleAssignmentTarget<'a>) {

@@ -281,6 +281,13 @@ pub struct Compiler<'a> {
     /// Where something was found wrong before anything was translated (sound.rs, fields.rs, enums.rs): what the translation finds
     /// wrong in the same function or method is not told, as it may be the same thing again.
     pub early: Vec<Span>,
+    /// The names of declarations that were refused, and where those are: what names them later is not told (Compiler::declared).
+    pub broken: HashSet<&'a str>,
+    pub broken_at: Vec<Span>,
+    /// Where the first declaration was refused, how many copies of classes were missing: those found after it are not asked for.
+    pub missing_cap: Option<usize>,
+    /// How many refusals were told before the translation began.
+    pub told_before: usize,
     /// What the type parameters stand for here.
     pub env: Env<'a>,
     /// All copies of generics are found: no new one is made.
@@ -757,13 +764,17 @@ impl Told {
                 (place, _) => each.push((place, line.to_string())),
             }
         }
+        // a place that another reading told of is told once; one reading may tell of a place twice (two fields of a class)
+        let mut here = HashSet::default();
         for (place, mut one) in each {
-            if place.is_some_and(|p| !self.places.insert(p.to_string())) || self.said.contains(&one) {
+            if place.is_some_and(|p| self.places.contains(p)) || self.said.contains(&one) {
                 continue;
             }
+            here.extend(place.map(str::to_string));
             one += after.unwrap_or_default();
             self.said.push(one);
         }
+        self.places.extend(here);
     }
 
     pub fn result(mut self) -> Res<()> {
@@ -900,6 +911,10 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         recovering: false,
         poisoned: HashSet::default(),
         early: Vec::new(),
+        broken: HashSet::default(),
+        broken_at: Vec::new(),
+        missing_cap: None,
+        told_before: 0,
         env: Env::default(),
         sealed: false,
         constraints: Vec::new(),
@@ -955,6 +970,10 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         Ok(_) => compiler.all_told().and(done),
         Err(message) => Err(compiler.or_told(|_| Err(message)).err().unwrap_or_default()),
     };
+    // after a declaration that is refused, the build is the same reading after reading: the copies are those asked for before it
+    if let Some(cap) = compiler.missing_cap {
+        compiler.missing.truncate(cap);
+    }
     (done, compiler.missing)
 }
 
@@ -982,10 +1001,13 @@ fn up_to_classes(compiler: &mut Compiler, loaded: &Loaded, modules: &ModuleTable
     compiler.or_told(|c| c.check_access_below())?;
     compiler.linked = true;
     for c in std::mem::take(&mut compiler.constraints) {
-        compiler.or_told(|compiler| compiler.check_constraint_now(&c))?;
+        // a copy whose type is refused for what its parameter extends: told, and the copy is read as made
+        let done = compiler.check_constraint_now(&c);
+        compiler.or_told(|compiler| compiler.declared(done, &[], c.at))?;
     }
     compiler.or_told(|c| c.check_foreign())?;
     compiler.mark_untaken();
+    compiler.told_before = compiler.errors.len();
     Ok(())
 }
 
@@ -1009,7 +1031,7 @@ impl<'a> Compiler<'a> {
         match done {
             Ok(done) => Some(done),
             Err(message) => {
-                if !self.errors.contains(&message) && !self.is_twin(&message) {
+                if !self.errors.contains(&message) && !self.is_cascade(&message) {
                     self.errors.push(message);
                 }
                 self.reset();
@@ -1044,17 +1066,25 @@ impl<'a> Compiler<'a> {
             Err(first) if TELL_ALL.load(Relaxed) && self.hints.is_none() && !self.recovering && self.missing.len() == missing && !self.is_twin(&first) => first,
             done => return self.keep(done),
         };
-        self.keep::<()>(Err(first.clone()));
+        // after a declaration that was refused, what reading again tells is all: what was met first may be that refusal again
+        let forced = self.broken.is_empty();
+        if forced {
+            self.keep::<()>(Err(first.clone()));
+        } else {
+            self.reset();
+        }
         (self.guards, self.awaiting, self.recovering) = (guards, awaiting, true);
         let again = read(self);
         self.recovering = false;
         // what reading again finds missing is not asked for: the copies, and so the module, are those of the build as it was
         self.missing.truncate(missing);
         self.keep(again);
-        // what was met first stays first, also where reading again says it another way
-        let more: Vec<_> = self.errors.drain(mark..).filter(|e| *e != first).collect();
-        self.errors.push(first);
-        self.errors.extend(more);
+        if forced {
+            // what was met first stays first, also where reading again says it another way
+            let more: Vec<_> = self.errors.drain(mark..).filter(|e| *e != first).collect();
+            self.errors.push(first);
+            self.errors.extend(more);
+        }
         None
     }
 
@@ -1071,6 +1101,47 @@ impl<'a> Compiler<'a> {
         }
         let Some(at) = self.src.offset_of(refusal).and_then(|at| self.declaration_of(at)) else { return false };
         self.early.iter().any(|e| at.start <= e.start && e.start < at.end)
+    }
+
+    /// A refusal that may be one told before, said again: in a declaration in which something was found wrong before anything was
+    /// translated (is_twin), or in one that names a declaration that was refused.
+    pub fn is_cascade(&self, refusal: &str) -> bool {
+        if self.is_twin(refusal) {
+            return true;
+        }
+        if self.broken.is_empty() {
+            return false;
+        }
+        let Some(offset) = self.src.offset_of(refusal) else { return false };
+        let Some(at) = self.declaration_of(offset) else { return false };
+        // of a class as a whole (`B: n is a field of A already`): another refusal of it is no more than that
+        let whole = self.is_class(at);
+        self.broken_at.iter().any(|b| if whole { b.start <= offset && offset < b.end } else { b.start < at.end && at.start < b.end })
+            || (!whole && self.src.text_of(at).split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).any(|word| self.broken.contains(word)))
+    }
+
+    /// [at] is the place of a class declaration of the top of a file.
+    fn is_class(&self, at: Span) -> bool {
+        self.classes.iter().any(|c| c.decl.span == at)
+            || self.files.iter().flat_map(|f| f.program.body.iter()).any(|s| oxc_span::GetSpan::span(s) == at && matches!(crate::syntax::top(s), crate::syntax::Top::Class { .. }))
+    }
+
+    /// A declaration that is refused, of [names], at [at]: what is wrong is told, and the build goes on without it. What names it
+    /// later is not told (statements.rs, statement_kept; is_cascade), as it may be no more than this refusal again. Err where the build
+    /// stops here as before: a tool that reads the sources for something else, or a reading that found a copy of a class missing
+    /// before (the files are read again with it, in the same order).
+    pub fn declared(&mut self, done: Res<()>, names: &[&'a str], at: Span) -> Res<()> {
+        let Err(message) = done else { return Ok(()) };
+        if !TELL_ALL.load(Relaxed) || (self.missing_cap.is_none() && !self.missing.is_empty()) {
+            return Err(message);
+        }
+        self.missing_cap.get_or_insert(self.missing.len());
+        if !self.errors.contains(&message) && !self.is_cascade(&message) {
+            self.errors.push(message);
+        }
+        self.broken.extend(names.iter().copied());
+        self.broken_at.push(at);
+        Ok(())
     }
 
     /// The declaration that the place [at] is in: a member of a class, or a statement of the top of its file.
@@ -1097,6 +1168,10 @@ impl<'a> Compiler<'a> {
     /// What the reading of the text found wrong before anything is translated: told, and kept where it is (Compiler::unit).
     fn found_early(&mut self, found: &[(Span, String)]) {
         for (at, message) in found {
+            // in a declaration that was refused: it may be that refusal again (a field whose type is refused, and has no value)
+            if self.broken_at.iter().any(|b| b.start <= at.start && at.start < b.end) {
+                continue;
+            }
             let told = format!("{}: {message}", self.src.place(*at));
             if !self.errors.contains(&told) {
                 self.errors.push(told);
@@ -1111,7 +1186,7 @@ impl<'a> Compiler<'a> {
             Ok(()) => Ok(()),
             Err(message) if self.errors.is_empty() => Err(message),
             Err(message) => {
-                if !self.errors.contains(&message) && !self.is_twin(&message) {
+                if !self.errors.contains(&message) && !self.is_cascade(&message) {
                     self.errors.push(message);
                 }
                 self.all_told()

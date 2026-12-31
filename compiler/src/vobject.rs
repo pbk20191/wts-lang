@@ -115,7 +115,10 @@ impl<'a> Compiler<'a> {
                         found.push((at, SUPER));
                     }
                 }
-                None => return self.fail(body.span, format!("{} extends {BASE}: its constructor calls super() first", c.me.name)),
+                None => {
+                    let (refused, decl) = (self.fail(body.span, format!("{} extends {BASE}: its constructor calls super() first", c.me.name)), c.decl);
+                    self.declared(refused, decl.id.as_ref().map(|id| id.name.as_str()).as_slice(), body.span)?;
+                }
             }
         }
         Ok(())
