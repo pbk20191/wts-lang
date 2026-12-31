@@ -8,7 +8,12 @@
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages"],
   "main": "./extension.js",
+  "browser": "./dist/web.js",
   "activationEvents": ["onLanguage:wts"],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": { "supported": "limited", "restrictedConfigurations": ["wts.wtsc"], "description": "On a machine, wts.wtsc is a program that is run: it is taken from a workspace that is trusted alone." }
+  },
   "contributes": {
     "languages": [
       { "id": "wts", "aliases": ["WebAssembly TypeScript", "wts"], "extensions": [".wts"], "configuration": "./language-configuration.json" }
