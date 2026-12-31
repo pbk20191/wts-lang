@@ -4,7 +4,7 @@
 #   --no-safari  leaves Safari out (else a window of it opens and is left open)
 # Without --setup nothing is fetched but the crates of the compiler, by cargo. The report is mac-report.txt, with the home folder written as ~.
 cd "$(dirname "$0")/../.." || exit 1
-BINARYEN=version_133 RUST=1.100.1
+BINARYEN=version_134.a RUST=1.100.1
 SETUP= SAFARI=1
 for a in "$@"; do case "$a" in --setup) SETUP=1 ;; --no-safari) SAFARI= ;; *) echo "$a is not known here"; exit 2 ;; esac; done
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/wts-mac.XXXXXX") REPORT="$PWD/mac-report.txt" FAILED=0

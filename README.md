@@ -36,7 +36,7 @@ values, spread, a hidden conversion of a number. The list is in [docs/language.m
 
 ## Start
 
-Needed: Rust 1.100 or later (the compiler), Node 24 or later, and `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) 133, which makes the binary of the
+Needed: Rust 1.100 or later (the compiler), Node 24 or later, and `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) 134, which makes the binary of the
 text (on the PATH, or env `WASM_OPT`). For the types TypeScript 7: `npm install` here.
 
 ```sh
