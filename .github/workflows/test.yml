@@ -49,3 +49,9 @@ jobs:
         if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
         env: { GC_NOCHECK: 1, BUN_JSC_useWasmMemory64: 1 }
         run: bun test --timeout 40000 $(ls ./test/*.test.mjs | grep -v -e /lsp.test -e /debug.test)
+      # and in SpiderMonkey: the Firefox that the runner has, without a window and without a GPU
+      - name: Firefox
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        run: |
+          firefox --version
+          node --no-warnings test/tools/browser.mjs firefox
