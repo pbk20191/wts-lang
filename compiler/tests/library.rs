@@ -281,6 +281,10 @@ fn without_a_disk_it_says_what_is_missing() {
     assert!(refused.missing[0].ends_with("app/a.wts"));
     build = build.text(&refused.missing[0], "export function a(): i32 { return 1; }");
     assert!(build.run().unwrap().wat.contains("(export \"f\")"));
+    // paths from the folder that is said, which is nowhere
+    let build_there = |text: &str| Build::new(["src/main.wts"]).folder("/nowhere").disk(false).text("src/main.wts", text);
+    assert!(build_there("export function f(): i32 { return 7; }").run().unwrap().wat.contains("i32.const 7"));
+    assert!(build_there("import { a } from './a';").run().unwrap_err().missing[0].ends_with("nowhere/src/a.wts"));
     // the cache is for these too: by their texts
     let folder = Folder::new("given");
     let kept = build.cache(&folder.0);

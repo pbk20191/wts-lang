@@ -23,12 +23,12 @@ thread_local! {
 
 /// [path] is [bytes] from now on.
 pub fn give(path: &Path, bytes: &[u8]) {
-    setting::change(|s| drop(Arc::make_mut(&mut s.given).insert(crate::files::normal(path), bytes.into())));
+    setting::change(|s| drop(Arc::make_mut(&mut s.given).insert(key(path), bytes.into())));
 }
 
 /// [path] is not given any more (on a disk, the disk's file is read again).
 pub fn take_back(path: &Path) {
-    setting::change(|s| drop(Arc::make_mut(&mut s.given).remove(&crate::files::normal(path))));
+    setting::change(|s| drop(Arc::make_mut(&mut s.given).remove(&key(path))));
 }
 
 /// Whether [path] was given.
@@ -43,12 +43,17 @@ pub fn missing() -> Vec<PathBuf> {
     all
 }
 
+/// The name of a file among those given: its path from the root (on Windows with the drive), however it was said.
+fn key(path: &Path) -> PathBuf {
+    if path.is_absolute() || (path.has_root() && !cfg!(windows)) { crate::files::normal(path) } else { crate::files::normal(&absolute(path).unwrap_or_else(|_| path.into())) }
+}
+
 fn given(path: &Path) -> Option<Arc<[u8]>> {
-    setting::of(|s| if s.given.is_empty() { None } else { s.given.get(&crate::files::normal(path)).cloned() })
+    setting::of(|s| if s.given.is_empty() { None } else { s.given.get(&key(path)).cloned() })
 }
 
 fn not_there(path: &Path) -> std::io::Error {
-    MISSING.with(|m| m.borrow_mut().push(crate::files::normal(path)));
+    MISSING.with(|m| m.borrow_mut().push(key(path)));
     std::io::Error::new(std::io::ErrorKind::NotFound, "not given to the compiler")
 }
 
