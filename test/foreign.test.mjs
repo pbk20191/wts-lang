@@ -64,18 +64,18 @@ lang('bind writes the declarations of a Wasm module: its structs as classes, its
 
 /** [bytes] with the names of the fields of each type the other way round, as Binaryen 132 may write them (on Linux). */
 function namesReversed(bytes) {
-  const out = Buffer.from(bytes); let i = 8, turned = 0;
+  const out = Uint8Array.from(bytes); let i = 8, turned = 0;
   const number = () => { let v = 0, s = 0, b; do { b = out[i++]; v |= (b & 127) << s; s += 7; } while (b & 128); return v; };
   while (i < out.length) {
     const id = out[i++], end = number() + i;
     if (id === 0) {
-      const length = number(), name = out.toString('utf8', i, i += length);
+      const length = number(), name = new TextDecoder().decode(out.subarray(i, i += length));
       while (name === 'name' && i < end) {
         const part = out[i++], stop = number() + i;
         if (part === 10) for (let types = number(); types > 0; types--) {
           number(); const count = number(), from = i, all = [];
-          for (let n = 0; n < count; n++) { const start = i; number(); const length = number(); i += length; all.push(Buffer.from(out.subarray(start, i))); }
-          Buffer.concat(all.reverse()).copy(out, from); turned += count > 1;
+          for (let n = 0; n < count; n++) { const start = i; number(); const length = number(); i += length; all.push(out.slice(start, i)); }
+          let to = from; for (const one of all.reverse()) { out.set(one, to); to += one.length; } turned += count > 1;
         }
         i = stop;
       }

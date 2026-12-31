@@ -102,7 +102,7 @@ export async function runAll(tell) {
     for (const { name, skip, body } of tests) {
       const out = { name, ms: performance.now() };
       if (skip) out.skipped = String(skip);
-      else try { if (!spare.length) await prepare(); await body({ after: (f) => end.push(f) }); } catch (e) { out.failed = `${e}\n${e?.stack ?? ''}`; }
+      else try { if (!spare.length) await prepare(); await body({ after: (f) => end.push(f), skip: (why) => { out.skipped = String(why ?? 'left out'); } }); } catch (e) { out.failed = `${e}\n${e?.stack ?? ''}`; }
       out.ms = Math.round(performance.now() - out.ms);
       tell(out);
     }
