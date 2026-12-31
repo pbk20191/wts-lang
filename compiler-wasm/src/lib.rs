@@ -9,7 +9,7 @@ macro_rules! core {
 core!(meta = "../../compiler/src/meta.rs" access = "../../compiler/src/access.rs" absent = "../../compiler/src/absent.rs" alias = "../../compiler/src/alias.rs" infer = "../../compiler/src/infer.rs" ambient = "../../compiler/src/ambient.rs" calls = "../../compiler/src/calls.rs" callee = "../../compiler/src/callee.rs" segments = "../../compiler/src/segments.rs"
     closures = "../../compiler/src/closures.rs" compiler = "../../compiler/src/compiler.rs" constants = "../../compiler/src/constants.rs"
     construct = "../../compiler/src/construct.rs" declarations = "../../compiler/src/declarations.rs"
-    decorators = "../../compiler/src/decorators.rs" emit = "../../compiler/src/emit.rs" expressions = "../../compiler/src/expressions.rs"
+    decorators = "../../compiler/src/decorators.rs" emit = "../../compiler/src/emit.rs" enums = "../../compiler/src/enums.rs" expressions = "../../compiler/src/expressions.rs"
     failure = "../../compiler/src/failure.rs" generics = "../../compiler/src/generics.rs" interfaces = "../../compiler/src/interfaces.rs"
     intrinsics = "../../compiler/src/intrinsics.rs" iteration = "../../compiler/src/iteration.rs" maybe = "../../compiler/src/maybe.rs" module = "../../compiler/src/module.rs" groups = "../../compiler/src/groups.rs" builtins = "../../compiler/src/builtins.rs"
     named = "../../compiler/src/named.rs" narrow = "../../compiler/src/narrow.rs" top = "../../compiler/src/top.rs" jspi = "../../compiler/src/jspi.rs" nulls = "../../compiler/src/nulls.rs" locals = "../../compiler/src/locals.rs" outside = "../../compiler/src/outside.rs"

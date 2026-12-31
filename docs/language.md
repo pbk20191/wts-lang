@@ -586,7 +586,7 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
 
 - **The check.** The compiler refuses what it cannot translate, and what strict TypeScript would refuse: null flow (section 9), members and who may
   name them (`private`, `protected`), a variable read or a field left before it has a value, missing returns, types, `readonly`, what a type
-  parameter extends. It also reads what the build does not translate, and throws away what that reading makes: the body of a generic, in a copy of
+  parameter extends, members of two enums compared (an enum is an `i32`, so what enum a value is of is read off the text). It also reads what the build does not translate, and throws away what that reading makes: the body of a generic, in a copy of
   its own where each type parameter is what it extends (`unknown` where it extends nothing; none where it extends `number`), and the side of a
   condition of the build that is not taken, with that feature or bool of `--define` the other way, one at a time. TypeScript itself is not run.
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.

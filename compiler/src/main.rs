@@ -20,6 +20,7 @@ mod construct;
 mod declarations;
 mod decorators;
 mod emit;
+mod enums;
 mod expressions;
 mod failure;
 mod features;
