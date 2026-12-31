@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use wtsc::files::{ModuleTable, normal};
 use wtsc::lsp_core::{Core, Runner, capabilities, key};
-use wtsc::{compiler, features, foreign, vfs, worker};
+use wtsc::{compiler, features, setting, vfs, worker};
 
 mod standard {
     include!(concat!(env!("OUT_DIR"), "/std.rs"));
@@ -110,7 +110,7 @@ fn build_of(arguments: &[String]) -> Result<worker::Build, String> {
         }
     }
     features::set(wanted, defines)?;
-    let _ = foreign::WASM.set(wasm);
+    setting::change(|s| s.wasm = wasm);
     with_std(&mut modules);
     Ok(worker::Build { modules, export_all, places })
 }

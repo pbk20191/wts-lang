@@ -156,7 +156,7 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--unsaved" => {
                 let (Some(file), Some(text)) = (value.or_else(|| args.next()), args.next()) else { return Err(format!("--unsaved: a file, and where its text lies\n{}", usage())) };
                 let file = files::normal(&std::path::absolute(&file).map_err(|e| format!("{file}: {e}"))?);
-                files::UNSAVED.lock().expect("one thread").push((file, text.into()));
+                setting::change(|s| s.unsaved.push((file, text.into())));
                 continue;
             }
             "--shared" => {
@@ -179,7 +179,7 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
                 continue;
             }
             "--debug-checks" => {
-                views::CHECKS.store(true, std::sync::atomic::Ordering::Relaxed);
+                setting::change(|s| s.debug_checks = true);
                 continue;
             }
             "-g" => {
@@ -266,7 +266,7 @@ fn files(args: &Arguments) -> Result<(), String> {
 
 /// The binaries of `--wasm`, each with the hash of its bytes, for the key of the cache.
 fn binaries(base: &Path) -> Vec<String> {
-    let all = foreign::WASM.get().map(Vec::as_slice).unwrap_or_default();
+    let all = &setting::now().wasm;
     all.iter()
         .map(|(module, path)| {
             let path = files::normal(&std::path::absolute(path).unwrap_or_else(|_| path.clone()));
@@ -368,13 +368,14 @@ fn by_modules(args: Arguments) -> Result<(), String> {
     let mut codes = Vec::new();
     let mut found = 0;
     for (i, unit) in parts.iter().enumerate() {
-        *units::UNITS.lock().expect("one thread") = Some(units::Units {
+        let unit_setting = units::Units {
             root: root.clone(),
             own: unit.files.iter().cloned().collect(),
             module_of: module_of.clone(),
             entries: entries.clone(),
             code_base: (i as u32) << 16,
-        });
+        };
+        setting::change(|s| s.units = Some(std::sync::Arc::new(unit_setting)));
         let mut said = args.said.clone();
         said.push(format!("unit {} base {}", unit.name, i << 16));
         said.extend(parts.iter().map(|u| format!("module {} {}", u.name, u.files.iter().map(|f| cache::relative(&root, f)).collect::<Vec<_>>().join(" "))));
@@ -400,7 +401,7 @@ fn by_modules(args: Arguments) -> Result<(), String> {
                 let made = match made {
                     Ok(made) => made,
                     Err(e) => {
-                        *units::UNITS.lock().expect("one thread") = None;
+                        setting::change(|s| s.units = None);
                         return Err(e);
                     }
                 };
@@ -424,7 +425,7 @@ fn by_modules(args: Arguments) -> Result<(), String> {
         }
         codes.push(made.codes.trim().trim_start_matches('[').trim_end_matches(']').trim().to_string());
     }
-    *units::UNITS.lock().expect("one thread") = None;
+    setting::change(|s| s.units = None);
     write(&runtime.to_string_lossy(), units::runtime_module(throws, looks))?;
     if let Some(file) = &args.codes {
         let rows: Vec<_> = codes.into_iter().filter(|c| !c.is_empty()).collect();
@@ -718,10 +719,10 @@ fn run() -> Result<(), String> {
     let mut args = arguments(args)?;
     let mut sorted = args.features.clone();
     sorted.sort_unstable();
-    args.said = vec![format!("features {sorted:?}"), format!("defines {:?}", args.defines), format!("debug-checks {}", views::CHECKS.load(std::sync::atomic::Ordering::Relaxed))];
+    args.said = vec![format!("features {sorted:?}"), format!("defines {:?}", args.defines), format!("debug-checks {}", views::checks())];
     features::set(std::mem::take(&mut args.features), std::mem::take(&mut args.defines))?;
     standard(&mut args.modules);
-    let _ = foreign::WASM.set(std::mem::take(&mut args.wasm));
+    setting::change(|s| s.wasm = std::mem::take(&mut args.wasm));
     match command.as_deref() {
         Some("bind-rust") => bind_rust(args).map_err(|e| format!("bind-rust: {e}")),
         Some("files") => files(&args),

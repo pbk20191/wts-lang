@@ -10,7 +10,6 @@
 //! `wtsc vobject` says where `extends VObject` is missing, and writes it.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxc_span::Span;
 
@@ -24,9 +23,6 @@ pub const BASE: &str = "VObject";
 const EXTENDS: &str = " extends VObject";
 const SUPER: &str = " super();";
 const OVERRIDE: &str = "override ";
-
-/// `wtsc vobject`: every place is found, none is refused.
-pub static COLLECT: AtomicBool = AtomicBool::new(false);
 
 fn calls_super(body: &oxc_ast::ast::FunctionBody) -> bool {
     use oxc_ast::ast::{Expression, Statement};
@@ -127,7 +123,7 @@ impl<'a> Compiler<'a> {
 
 /// The places where ` extends VObject` is to be written; [write]: written.
 pub fn fix(sources: &[PathBuf], modules: &ModuleTable, write: bool) -> Result<(), String> {
-    COLLECT.store(true, Ordering::Relaxed);
+    crate::setting::change(|s| s.collect_vobject = true);
     let places = crate::compiler::with_classes(sources, modules, false, |compiler| {
         let mut found = compiler.needs_base.take().unwrap_or_default();
         found.sort_unstable();

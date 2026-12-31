@@ -328,9 +328,14 @@ impl<'a> Compiler<'a> {
 }
 
 /// `wtsc open`: the classes that are extended and the methods that are overridden, and do not say `@open`, are gathered, not refused.
-pub static COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn collects() -> bool {
+    crate::setting::of(|s| s.collect_open)
+}
 type Found = (std::path::PathBuf, usize, String, String);
-static FOUND: std::sync::Mutex<Vec<Found>> = std::sync::Mutex::new(Vec::new());
+thread_local! {
+    /// Of the reading of this thread.
+    static FOUND: std::cell::RefCell<Vec<Found>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 impl<'a> Compiler<'a> {
     /// Whether the class says `@open`: only then may another extend it, and only then is its Wasm type not final. Said by the
@@ -386,7 +391,7 @@ impl<'a> Compiler<'a> {
     pub fn overrides_open(&mut self, class: ClassId, name: &str, at: Span) -> Res<()> {
         let Some(place) = self.classes[class].methods.iter().position(|m| m.name == name && !m.is_virtual) else { return Ok(()) };
         let shown = name.replace(':', " ");
-        if COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        if collects() {
             self.found_closed(self.classes[class].methods[place].decl.span, &cat!(self.classes[class].me.name, ".", shown));
         } else if self.needs_base.is_none() {
             return self.fail(at, format!("{}.{shown} is not open: write @open {shown}(..) there", self.classes[class].me.name));
@@ -398,10 +403,11 @@ impl<'a> Compiler<'a> {
     fn found_closed(&self, span: Span, name: &str) {
         let file = self.src.file_at(span);
         let found = (self.files[file].path.clone(), span.start as usize - self.src.files[file].1, self.src.place(span), name.to_string());
-        let mut all = FOUND.lock().expect("one thread");
-        if !all.iter().any(|f| f.0 == found.0 && f.1 == found.1) {
-            all.push(found);
-        }
+        FOUND.with_borrow_mut(|all| {
+            if !all.iter().any(|f| f.0 == found.0 && f.1 == found.1) {
+                all.push(found);
+            }
+        });
     }
 
     /// `class C extends Base`, [at] the name of the base there.
@@ -411,7 +417,7 @@ impl<'a> Compiler<'a> {
             return Ok(());
         }
         let name = self.classes[base].decl.id.as_ref().map_or("the base", |i| i.name.as_str());
-        if COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        if collects() {
             self.found_closed(self.classes[base].decl.span, name);
             return Ok(());
         }
@@ -421,10 +427,10 @@ impl<'a> Compiler<'a> {
 
 /// `wtsc open`: the classes that another extends and the methods that another overrides, and that do not say `@open`; [write]: `@open ` is written before each.
 pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, write: bool) -> Result<(), String> {
-    COLLECT.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::setting::change(|s| s.collect_open = true);
     // what else is wrong with the sources is for the build to say: the classes are known before it
     let seen = crate::compiler::with_classes(sources, modules, false, |_| Ok(()));
-    let mut found = std::mem::take(&mut *FOUND.lock().expect("one thread"));
+    let mut found = FOUND.take();
     if found.is_empty() {
         return seen;
     }

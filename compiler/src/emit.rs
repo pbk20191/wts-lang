@@ -137,7 +137,7 @@ impl<'a> Compiler<'a> {
         // a local that is never null, where Wasm does not see that it is set before it is read (locals.rs)
         let (functions, tests) = crate::locals::settle(&out.join("\n"));
         let functions = self.with_hints(functions);
-        if std::env::var_os("WTSC_NULL_COUNTS").is_some() {
+        if crate::setting::environment("WTSC_NULL_COUNTS").is_some() {
             // what is left of null where the source says never null: the fields that a struct is made without, and the reads
             // of locals that Wasm does not see set
             let fields = || self.classes.iter().filter(|c| c.view.is_none()).flat_map(|c| c.fields.iter()).filter(|f| f.ty.is_strict());

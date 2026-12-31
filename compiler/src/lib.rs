@@ -72,6 +72,7 @@ pub mod opt;
 pub mod outside;
 pub mod places;
 pub mod segments;
+pub mod setting;
 pub mod shared;
 pub mod simd;
 pub mod slice;

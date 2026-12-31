@@ -14,7 +14,9 @@ use crate::syntax::single_name;
 use crate::types::{Signature, Type};
 
 /// `wtsc closures`: every function type is read as a closure (as all were once), and which of them hold something is noted.
-pub static COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn collects() -> bool {
+    crate::setting::of(|s| s.collect_closures)
+}
 
 /// What `fn_flows` names beside the address of a signature: a place in the text, the number of a signature.
 pub const AT: u64 = 1 << 62;
@@ -33,16 +35,11 @@ pub fn flow(flows: &mut Vec<(u64, u64)>, to: &Type, from: &Type) {
     }
 }
 
-pub fn collects() -> bool {
-    COLLECT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// `wtsc closures <sources> [--write]`: the function types that are given a function which takes from around it, somewhere in the
 /// program: `Closure<` and `>` are written around each. The others stay bare. By signature: all function types of one signature
 /// are one Wasm type, so one closure among them makes them all closures.
 pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, write: bool) -> Result<(), String> {
-    COLLECT.store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::vobject::COLLECT.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::setting::change(|s| (s.collect_closures, s.collect_vobject) = (true, true));
     let (places, bare) = crate::compiler::with_classes(sources, modules, false, |compiler| {
         compiler.module("closures")?;
         // what is a closure: a function that takes from around it, a type that says Closure<..> already; and whatever such a

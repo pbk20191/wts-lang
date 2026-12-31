@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use oxc_ast::ast::*;
 use oxc_span::Span;
@@ -14,6 +13,7 @@ use oxc_span::Span;
 use crate::compiler::{Compiler, Value};
 use crate::constants::Number;
 use crate::fx::HashMap;
+use crate::setting;
 use crate::source::Res;
 use crate::types::{ClassId, Type};
 
@@ -55,14 +55,6 @@ pub enum Define {
     Text(String),
 }
 
-#[derive(Default)]
-pub struct Build {
-    features: Vec<&'static str>,
-    defines: Vec<(String, Define)>,
-}
-
-static BUILD: OnceLock<Build> = OnceLock::new();
-
 /// The features and the bools of `--define` that a reading of the sides the build does not take has in place of the build's
 /// (compiler.rs, check_unbuilt): the build's with one of them the other way. None: the build's own.
 /// Of each thread: the readings of [check_unbuilt] may run side by side, each in a thread of its own.
@@ -73,8 +65,6 @@ thread_local! {
     /// `define.NAME`. Of each thread, as [OTHER].
     static ASKED: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
 }
-
-const FLIPPED: [Define; 2] = [Define::Bool(false), Define::Bool(true)];
 
 fn asked(part: &str) {
     ASKED.with_borrow_mut(|all| {
@@ -99,10 +89,10 @@ pub fn all_asked() -> Vec<String> {
 pub fn turned(part: &str) -> Option<(Vec<&'static str>, Vec<String>, String)> {
     if let Some(name) = part.strip_prefix("define.") {
         let Some(Define::Bool(b)) = define(name) else { return None };
-        return Some((build().features.clone(), vec![name.to_string()], format!("--define {name}={}", !b)));
+        return Some((named(), vec![name.to_string()], format!("--define {name}={}", !b)));
     }
     let feature = known(part)?;
-    let mut features = build().features.clone();
+    let mut features = named();
     if features.contains(&feature) {
         features.retain(|f| *f != feature);
         return Some((features, Vec::new(), format!("--features=-{feature}")));
@@ -130,12 +120,8 @@ pub fn read_as(other: Option<(Vec<&'static str>, Vec<String>)>) {
 pub fn has(feature: &str) -> bool {
     OTHER.with_borrow(|other| match other {
         Some((features, _)) => features.contains(&feature),
-        None => build().features.contains(&feature),
+        None => setting::of(|s| s.features.contains(&feature)),
     })
-}
-
-fn build() -> &'static Build {
-    BUILD.get_or_init(Build::default)
 }
 
 /// `multi-memory` and `multiMemory` are one name.
@@ -193,11 +179,12 @@ fn guard_text(part: &str) -> String {
     }
 }
 
-pub fn define(name: &str) -> Option<&'static Define> {
-    let said = build().defines.iter().find(|d| d.0 == name).map(|d| &d.1);
+/// What the build says of [name]: --define, turned where this reading has it so ([read_as]).
+pub fn define(name: &str) -> Option<Define> {
+    let said = setting::of(|s| s.defines.iter().find(|d| d.0 == name).map(|d| d.1.clone()));
     let turned = OTHER.with_borrow(|other| other.as_ref().is_some_and(|(_, bools)| bools.iter().any(|b| b == name)));
     match said {
-        Some(Define::Bool(b)) if turned => Some(&FLIPPED[usize::from(!*b)]),
+        Some(Define::Bool(b)) if turned => Some(Define::Bool(!b)),
         _ => said,
     }
 }
@@ -241,7 +228,7 @@ pub fn read_define(into: &mut Vec<(String, Define)>, text: &str) -> Result<(), S
     Ok(())
 }
 
-/// Once, before anything is translated.
+/// The features and settings of the builds of this thread from here on.
 pub fn set(mut features: Vec<&'static str>, defines: Vec<(String, Define)>) -> Result<(), String> {
     for (a, b) in NOT_TOGETHER {
         if features.contains(a) && features.contains(b) {
@@ -249,12 +236,13 @@ pub fn set(mut features: Vec<&'static str>, defines: Vec<(String, Define)>) -> R
         }
     }
     features.sort_unstable();
-    BUILD.set(Build { features, defines }).map_err(|_| "the features are said once".to_string())
+    setting::change(|s| (s.features, s.defines) = (features, defines));
+    Ok(())
 }
 
 /// The features that the build names.
-pub fn named() -> &'static [&'static str] {
-    &build().features
+pub fn named() -> Vec<&'static str> {
+    setting::of(|s| s.features.clone())
 }
 
 /// What Binaryen is given for a module of this build: the list written out, never `--all-features`.
@@ -310,7 +298,7 @@ pub fn known_bool<'a>(test: &'a Expression<'a>) -> Option<bool> {
         e => match dollar(e) {
             Some(("$feature", name, _)) => known(name).filter(|f| *f == name).inspect(|f| asked(f)).map(on),
             Some((_, name, _)) => match define(name).inspect(|_| asked(&format!("define.{name}"))) {
-                Some(Define::Bool(b)) => Some(*b),
+                Some(Define::Bool(b)) => Some(b),
                 _ => None,
             },
             None => Compiler::build_compares(e),
@@ -501,19 +489,19 @@ impl<'a> Compiler<'a> {
             };
         }
         match define(name) {
-            Some(Define::Bool(b)) => Ok(Some(Number::Bool(*b))),
-            Some(Define::I32(n)) => Ok(Some(Number::I32(*n))),
-            Some(Define::F64(n)) => Ok(Some(Number::F64(*n))),
+            Some(Define::Bool(b)) => Ok(Some(Number::Bool(b))),
+            Some(Define::I32(n)) => Ok(Some(Number::I32(n))),
+            Some(Define::F64(n)) => Ok(Some(Number::F64(n))),
             Some(Define::Text(_)) => Ok(None),
             None => self.fail(at, format!("$wts.define.{name}: the build does not say it (--define {name}=value)")),
         }
     }
 
     /// The text of `$wts.define.NAME`.
-    pub fn build_text(e: &'a Expression<'a>) -> Option<&'static str> {
+    pub fn build_text(e: &'a Expression<'a>) -> Option<String> {
         match dollar(crate::syntax::strip(e)) {
             Some(("$define", name, _)) => match define(name) {
-                Some(Define::Text(t)) => Some(t.as_str()),
+                Some(Define::Text(t)) => Some(t),
                 _ => None,
             },
             _ => None,
@@ -529,7 +517,7 @@ impl<'a> Compiler<'a> {
             _ => return None,
         };
         let text = |e: &'a Expression<'a>| match crate::syntax::strip(e) {
-            Expression::StringLiteral(s) => s.value.as_str(),
+            Expression::StringLiteral(s) => s.value.as_str().map(String::from),
             e => Self::build_text(e),
         };
         if Self::build_text(&b.left).is_none() && Self::build_text(&b.right).is_none() {
@@ -548,7 +536,7 @@ impl<'a> Compiler<'a> {
     pub fn build_value(&mut self, e: &'a Expression<'a>) -> Res<Option<Value>> {
         let Some((_, _, at)) = dollar(e) else { return Ok(None) };
         if let Some(text) = Self::build_text(e) {
-            return self.literal_text(Some(text), at).map(Some);
+            return self.literal_text(Some(&text), at).map(Some);
         }
         Ok(self.build_number(e)?.map(Number::value))
     }

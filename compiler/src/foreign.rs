@@ -23,9 +23,7 @@
 //!   The same for a field: its name, or `f<index>`. In the module that is written the types are `$m:Name`.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use oxc_ast::ast::{ClassElement, VariableDeclaration, VariableDeclarationKind};
 use oxc_span::{GetSpan, Span};
@@ -37,9 +35,6 @@ use crate::named::Named;
 use crate::source::Res;
 use crate::syntax::single_name;
 use crate::types::{ClassId, Type};
-
-/// `--wasm m=x.wasm`, each.
-pub static WASM: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
 
 pub struct Binary {
     pub module: String,
@@ -545,7 +540,7 @@ pub struct Foreign<'a> {
 impl Foreign<'_> {
     pub fn load() -> Result<Self, String> {
         let mut out = Foreign::default();
-        for (module, path) in WASM.get().map(Vec::as_slice).unwrap_or_default() {
+        for (module, path) in &crate::setting::now().wasm {
             out.binaries.push(Binary::read(module, path)?);
             out.used.push(BTreeSet::new());
         }

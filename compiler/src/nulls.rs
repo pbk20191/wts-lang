@@ -25,15 +25,13 @@ use crate::syntax::{member, strip};
 use crate::types::Type;
 
 /// `wtsc nulls`: what may be null goes on where null is not taken, and each such place is noted.
-pub static COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn collects() -> bool {
-    COLLECT.load(std::sync::atomic::Ordering::Relaxed)
+    crate::setting::of(|s| s.collect_nulls)
 }
 
 /// Whether a fixer reads the sources (wtsc vobject, closures, nulls): the converter runs them before `wtsc nulls` has written its `!`.
 pub fn passes() -> bool {
-    collects() || crate::vobject::COLLECT.load(std::sync::atomic::Ordering::Relaxed)
+    crate::setting::of(|s| s.collect_nulls || s.collect_vobject)
 }
 
 #[derive(Default)]
@@ -341,9 +339,8 @@ impl<'a> Compiler<'a> {
 
 /// `wtsc nulls <sources> [--write]`: `!` after each expression that may be null and is given where null is not taken.
 pub fn fix(sources: &[std::path::PathBuf], modules: &crate::files::ModuleTable, write: bool) -> Result<(), String> {
-    COLLECT.store(true, std::sync::atomic::Ordering::Relaxed);
     // a program of many entries, as `wtsc vobject` reads one: their exports are not held against each other
-    crate::vobject::COLLECT.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::setting::change(|s| (s.collect_nulls, s.collect_vobject) = (true, true));
     let places = crate::compiler::with_classes(sources, modules, false, |compiler| {
         compiler.module("nulls")?;
         let mut sites = std::mem::take(&mut compiler.nulls.sites);
