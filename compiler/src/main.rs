@@ -261,10 +261,62 @@ fn from_environment(name: &str) -> Option<String> {
 
 /// The files given. That each is there is said here: TypeScript would say it in more words.
 fn sources(args: &Arguments) -> Result<Vec<PathBuf>, String> {
-    if args.files.is_empty() {
+    sources_of(&args.files)
+}
+
+fn sources_of(files: &[String]) -> Result<Vec<PathBuf>, String> {
+    if files.is_empty() {
         return Err(usage());
     }
-    args.files.iter().map(|f| read(Path::new(f), |p| std::fs::metadata(p)).and_then(|_| read(Path::new(f), |p| std::path::absolute(p)))).collect()
+    files.iter().map(|f| read(Path::new(f), |p| std::fs::metadata(p)).and_then(|_| read(Path::new(f), |p| std::path::absolute(p)))).collect()
+}
+
+/// `wtsc lsp-worker [arguments of a build]`, which the language server starts and keeps (lsp.rs): one question a line on stdin, one
+/// answer a line on stdout, as JSON. A question names a file; `unsaved`, the texts of an editor as `--unsaved` gives them; `check`:
+/// built as `wtsc <file>` builds it, and `error` is what that build would print where it fails; `hints`: the files whose hints are
+/// wanted, as `wtsc hints` gives them (`every` as `--every`), of that same build where it is checked. The arguments, and so the
+/// features and the table of modules, are those of the worker for its whole life.
+fn work(args: &Arguments) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|e| format!("lsp-worker: {e}"))?;
+        let asked: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("lsp-worker: {e}"))?;
+        let answer = answer(args, &asked);
+        writeln!(out, "{answer}").and_then(|()| out.flush()).map_err(|e| format!("lsp-worker: {e}"))?;
+    }
+    Ok(())
+}
+
+fn answer(args: &Arguments, asked: &serde_json::Value) -> serde_json::Value {
+    let paths = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect() };
+    *files::UNSAVED.lock().expect("one thread") =
+        asked["unsaved"].as_array().into_iter().flatten().map(|pair| paths(pair)).filter(|pair| pair.len() == 2).map(|pair| (files::normal(&std::path::absolute(&pair[0]).unwrap_or_else(|_| pair[0].clone().into())), pair[1].clone().into())).collect();
+    features::forget_asked();
+    if let Some(folder) = asked["folder"].as_str() {
+        let _ = std::env::set_current_dir(folder);
+    }
+    let (hinted, every) = (paths(&asked["hints"]).iter().map(PathBuf::from).collect::<Vec<_>>(), asked["every"].as_bool().unwrap_or(false));
+    if !asked["check"].as_bool().unwrap_or(false) {
+        return serde_json::json!({ "error": null, "hints": hints::of(&hinted, &args.modules, every) });
+    }
+    let mut found = Vec::new();
+    let built = sources_of(&paths(&asked["file"].as_str().map(|f| serde_json::json!([f])).unwrap_or_default())).and_then(|sources| {
+        let wanted = !hinted.is_empty();
+        let before = |compiler: &mut compiler::Compiler| {
+            if wanted && !every {
+                hints::keep(compiler, &hinted);
+            } else if wanted {
+                compiler.hints = Some(std::collections::HashMap::new());
+            }
+        };
+        compiler::compile_with(&sources, &args.modules, args.export_all, args.places, before, |compiler| {
+            if wanted {
+                found = hints::of_files(compiler, &hinted, every);
+            }
+        })
+    });
+    serde_json::json!({ "error": built.err(), "hints": found })
 }
 
 fn files(args: &Arguments) -> Result<(), String> {
@@ -418,7 +470,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut args = std::env::args().skip(1).peekable();
-    let command = args.next_if(|a| ["build", "cache", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
+    let command = args.next_if(|a| ["build", "cache", "lsp-worker", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
     if command.as_deref() == Some("lsp") {
         return lsp::serve(args.collect());
     }
@@ -458,6 +510,7 @@ fn run() -> Result<(), String> {
         Some("split-debug") => split_debug(&args).map_err(|e| format!("split-debug: {e}")),
         Some("join-debug") => join_debug(&args).map_err(|e| format!("join-debug: {e}")),
         Some("link-rust") => link_rust(args).map_err(|e| format!("link-rust: {e}")),
+        Some("lsp-worker") => work(&args),
         Some(_) | None => translate(args),
     }
 }
