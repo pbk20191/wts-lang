@@ -56,7 +56,7 @@ fn entries() -> &'static [Entry] {
             let (params, result) = parts[1].split_once('>').expect("simd.table: parameters > result");
             for space in parts[0].split_whitespace() {
                 for name in parts[2].split_whitespace() {
-                    let (name, instruction) = name.split_once('=').map_or_else(|| (name, format!("{space}.{name}")), |(n, i)| (n, i.to_string()));
+                    let (name, instruction) = name.split_once('=').map_or_else(|| (name, cat!(space, ".", name)), |(n, i)| (n, i.to_string()));
                     let params = params
                         .split_whitespace()
                         .map(|p| match p {
@@ -120,13 +120,13 @@ pub fn declarations() -> String {
     for space in SPACES {
         out.push_str(&format!("declare namespace {space} {{\n"));
         for e in entries().iter().filter(|e| e.space == space) {
-            let mut params: Vec<_> = written_params(e).iter().map(|(n, t)| format!("{n}: {t}")).collect();
+            let mut params: Vec<_> = written_params(e).iter().map(|(n, t)| cat!(n, ": ", t)).collect();
             if has_address(e) {
                 params.push("offset?: i32 | Memory".into());
                 params.push("memory?: Memory".into());
             }
             let relaxed = if e.relaxed { " Relaxed SIMD: with --features=relaxedSimd only." } else { "" };
-            out.push_str(&format!("  /** {}{relaxed} */\n  function {}({}): {};\n", e.instruction, e.name, params.join(", "), result_name(e)));
+            out.push_str(&cat!("  /** ", e.instruction, relaxed, " */\n  function ", e.name, "(", params.join(", "), "): ", result_name(e), ";\n"));
         }
         out.push_str("}\n");
     }
@@ -155,11 +155,11 @@ pub fn document() -> String {
         out.push_str(if relaxed { "\n## Relaxed SIMD (`--features=relaxedSimd`)\n\n" } else { "## Fixed-width SIMD\n\n" });
         out.push_str("| Call | Result | Instruction |\n| --- | --- | --- |\n");
         for e in entries().iter().filter(|e| e.relaxed == relaxed) {
-            let mut params: Vec<_> = written_params(e).iter().map(|(n, t)| format!("{n}: {t}")).collect();
+            let mut params: Vec<_> = written_params(e).iter().map(|(n, t)| cat!(n, ": ", t)).collect();
             if has_address(e) {
                 params.push("offset?, memory?".into());
             }
-            out.push_str(&format!("| `{}.{}({})` | `{}` | `{}` |\n", e.space, e.name, params.join(", "), result_name(e), e.instruction));
+            out.push_str(&cat!("| `", e.space, ".", e.name, "(", params.join(", "), ")` | `", result_name(e), "` | `", e.instruction, "` |\n"));
         }
     }
     out
@@ -235,7 +235,7 @@ impl<'a> Compiler<'a> {
                 (_, 0) => return self.fail(e.span, crate::outside::NO_MEMORY),
                 (_, 1) => 0,
                 (Some(m), _) => {
-                    head = format!("{head} ${}", self.memories[m].name());
+                    head = cat!(head, " $", self.memories[m].name());
                     m
                 }
                 (None, _) => return self.fail(e.span, "there are several memories: the last argument says which"),
@@ -263,7 +263,7 @@ impl<'a> Compiler<'a> {
                 Param::Lane(limit, count) => {
                     for arg in args.by_ref().take(*count) {
                         let lane = self.simd_lane(arg, "i32", 0, i64::from(*limit) - 1)?;
-                        head = format!("{head} {lane}");
+                        head = cat!(head, " ", lane);
                     }
                     continue;
                 }
@@ -274,10 +274,10 @@ impl<'a> Compiler<'a> {
                         "i16x8" => (-32768, 65535),
                         _ => (i64::from(i32::MIN), i64::from(i32::MAX)),
                     };
-                    head = format!("{head} {s}");
+                    head = cat!(head, " ", s);
                     for arg in args.by_ref().take(count) {
                         let lane = self.simd_lane(arg, kind, low, high)?;
-                        head = format!("{head} {lane}");
+                        head = cat!(head, " ", lane);
                     }
                     continue;
                 }
@@ -285,7 +285,7 @@ impl<'a> Compiler<'a> {
             let arg = args.next().expect("counted above");
             let v = self.expr(arg, Some(&ty))?;
             self.check_fits(arg.span(), &ty, &v.ty)?;
-            operands = format!("{operands} {}", v.code);
+            operands = cat!(operands, " ", v.code);
         }
         let ty = match entry.result {
             "v" => Type::V128,
@@ -293,6 +293,6 @@ impl<'a> Compiler<'a> {
             "" => Type::Void,
             kind => Type::number_named(kind).expect("simd.table: a result"),
         };
-        Ok(Some(Value { code: format!("({head}{operands})"), ty }))
+        Ok(Some(Value { code: cat!("(", head, operands, ")"), ty }))
     }
 }

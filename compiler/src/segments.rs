@@ -141,7 +141,7 @@ impl<'a> Compiler<'a> {
         };
         let mut code = "(memory.init".to_string();
         if self.memories.len() > 1 {
-            code += &format!(" ${}", self.memories[memory].name());
+            code += &cat!(" $", self.memories[memory].name());
         }
         code += &format!(" $data.{at}");
         for (arg, ty) in args[1..4].iter().zip([self.memories[memory].address(), Type::I32, Type::I32]) {
@@ -165,7 +165,7 @@ impl<'a> Compiler<'a> {
             .map(|(i, bytes)| format!("(data $data.{i} \"{}\")", bytes.iter().map(|b| format!("\\{b:02x}")).collect::<String>()))
             .collect();
         if !self.segments.start.is_empty() {
-            out.push(format!("(func $wts.start\n  {}\n)\n(start $wts.start)", self.segments.start.join("\n  ")));
+            out.push(cat!("(func $wts.start\n  ", self.segments.start.join("\n  "), "\n)\n(start $wts.start)"));
         }
         Ok(out)
     }

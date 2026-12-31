@@ -126,7 +126,7 @@ impl<'a> Compiler<'a> {
                     Some(s) => {
                         let code = self.block_where(&i.test, false, s)?;
                         there_otherwise = std::mem::take(&mut self.frame().ended);
-                        format!(" (else {code})")
+                        cat!(" (else ", code, ")")
                     }
                     None => String::new(),
                 };
@@ -149,7 +149,7 @@ impl<'a> Compiler<'a> {
                     (false, true) => self.narrow(&i.test, true)?,
                     _ => String::new(),
                 };
-                Ok(format!("{}(if {test} (then {then}){otherwise}) {casts}", self.hint(&i.test, false)))
+                Ok(cat!(self.hint(&i.test, false), "(if ", test, " (then ", then, ")", otherwise, ") ", casts))
             }
             Statement::WhileStatement(w) => {
                 let (i, label) = self.new_loop();
@@ -195,13 +195,13 @@ impl<'a> Compiler<'a> {
         let v = self.expr(e, Some(&ret))?;
         self.check_returned(r.span, &ret, &v.ty)?;
         if self.frame().finals.is_empty() {
-            return Ok(format!("(return {})", v.code));
+            return Ok(cat!("(return ", v.code, ")"));
         }
         if ret.is_void() {
-            return Ok(format!("{} {} (return)", v.code, self.finals_outside(0)?));
+            return Ok(cat!(v.code, " ", self.finals_outside(0)?, " (return)"));
         }
         let t = self.temp(&ret);
-        Ok(format!("(local.set ${t} {}) {} (return (local.get ${t}))", v.code, self.finals_outside(0)?))
+        Ok(cat!("(local.set $", t, " ", v.code, ") ", self.finals_outside(0)?, " (return (local.get $", t, "))"))
     }
 
     /// To the nearest place that [to] knows; or to that of the statement with the name [label].
@@ -216,7 +216,7 @@ impl<'a> Compiler<'a> {
             self.frame().leaves[*i].breaks.get_or_insert_default().extend(unset);
         }
         match (found, label) {
-            (Some((i, target)), _) => Ok(format!("{}(br {target})", self.finals_outside(i + 1)?)),
+            (Some((i, target)), _) => Ok(cat!(self.finals_outside(i + 1)?, "(br ", target, ")")),
             (None, Some(l)) => self.fail(at, format!("no loop around this has the name {}", l.name)),
             (None, None) => self.fail(at, "break and continue are for the loop they are in (break also for a switch)"),
         }
@@ -369,11 +369,11 @@ impl<'a> Compiler<'a> {
             let label = |n: i32| cases.iter().find(|c| c.0 == n).map_or(other, |c| c.1.as_str());
             let labels: Vec<_> = (first..=last).map(label).collect();
             let index = if first == 0 { value.code } else { format!("(i32.sub {} (i32.const {first}))", value.code) };
-            return format!("(br_table {} {other} {index})", labels.join(" "));
+            return cat!("(br_table ", labels.join(" "), " ", other, " ", index, ")");
         }
         let t = self.temp(&Type::I32);
         let tests: Vec<_> = cases.iter().map(|(n, label)| format!("(br_if {label} (i32.eq (local.get ${t}) (i32.const {n})))")).collect();
-        format!("(local.set ${t} {}) {} (br {other})", value.code, tests.join(" "))
+        cat!("(local.set $", t, " ", value.code, ") ", tests.join(" "), " (br ", other, ")")
     }
 
     pub fn loop_body(&mut self, test: Option<&'a Expression<'a>>, body: &'a Statement<'a>, label: Option<&'a str>, on_break: String, on_continue: String) -> Res<String> {
@@ -411,7 +411,7 @@ impl<'a> Compiler<'a> {
         // several rows a turn, as far as they go (vectorize.rs); with the checks of a debug build each row is looked at
         let init = if self.says_vectorize(f) {
             let turns = self.vector_loop(f)?;
-            if crate::views::checks() { init } else { format!("{init} {turns}") }
+            if crate::views::checks() { init } else { cat!(init, " ", turns) }
         } else {
             init
         };
@@ -504,17 +504,17 @@ impl<'a> Compiler<'a> {
             Expression::CallExpression(c) => {
                 let v = self.call(c)?;
                 if let Type::Tuple(all) = &v.ty {
-                    return Ok(format!("{}{}", v.code, " (drop)".repeat(all.len())));
+                    return Ok(cat!(v.code, " (drop)".repeat(all.len())));
                 }
-                Ok(if matches!(v.ty, Type::Void | Type::Never) { v.code + &self.asserted(c)? } else { format!("(drop {})", v.code) })
+                Ok(if matches!(v.ty, Type::Void | Type::Never) { v.code + &self.asserted(c)? } else { cat!("(drop ", v.code, ")") })
             }
             Expression::ChainExpression(c) => self.chain_effect(c),
             Expression::AwaitExpression(a) => {
                 let v = self.await_call(a, None)?;
                 Ok(match &v.ty {
-                    Type::Tuple(all) => format!("{}{}", v.code, " (drop)".repeat(all.len())),
+                    Type::Tuple(all) => cat!(v.code, " (drop)".repeat(all.len())),
                     Type::Void | Type::Never => v.code,
-                    _ => format!("(drop {})", v.code),
+                    _ => cat!("(drop ", v.code, ")"),
                 })
             }
             _ => self.fail(e.span(), NO_EFFECT),

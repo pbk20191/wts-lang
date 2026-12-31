@@ -72,19 +72,19 @@ impl<'a> Compiler<'a> {
         if !self.strings.builtins.iter().any(|b| b.0 == name) {
             let (string, made) = ("externref", "(result (ref extern))");
             let ty = match name {
-                "length" => format!("(param {string}) (result i32)"),
-                "charCodeAt" => format!("(param {string} i32) (result i32)"),
-                "concat" => format!("(param {string} {string}) {made}"),
-                "substring" => format!("(param {string} i32 i32) {made}"),
-                "equals" | "compare" => format!("(param {string} {string}) (result i32)"),
-                "fromCharCode" => format!("(param i32) {made}"),
-                "fromCharCodeArray" => format!("(param (ref null {}) i32 i32) {made}", self.chars()),
-                "intoCharCodeArray" => format!("(param {string} (ref null {}) i32) (result i32)", self.chars()),
+                "length" => cat!("(param ", string, ") (result i32)"),
+                "charCodeAt" => cat!("(param ", string, " i32) (result i32)"),
+                "concat" => cat!("(param ", string, " ", string, ") ", made),
+                "substring" => cat!("(param ", string, " i32 i32) ", made),
+                "equals" | "compare" => cat!("(param ", string, " ", string, ") (result i32)"),
+                "fromCharCode" => cat!("(param i32) ", made),
+                "fromCharCodeArray" => cat!("(param (ref null ", self.chars(), ") i32 i32) ", made),
+                "intoCharCodeArray" => cat!("(param ", string, " (ref null ", self.chars(), ") i32) (result i32)"),
                 _ => unreachable!("the callers name builtins"),
             };
             self.strings.builtins.push((name, ty));
         }
-        format!("(call $js-string.{name} {args})")
+        cat!("(call $js-string.", name, " ", args, ")")
     }
 
     pub fn literal_text(&mut self, text: Option<&str>, at: Span) -> Res<Value> {
@@ -113,7 +113,7 @@ impl<'a> Compiler<'a> {
                     Type::I32 => {
                         self.strings.writes_i32 = true;
                         self.builtin("fromCharCodeArray", "");
-                        format!("(call $i32.text {})", v.code)
+                        cat!("(call $i32.text ", v.code, ")")
                     }
                     _ => {
                         let ty = self.types.show(&v.ty);
@@ -123,7 +123,7 @@ impl<'a> Compiler<'a> {
             }
             for part in parts {
                 out = Some(match out {
-                    Some(before) => self.builtin("concat", &format!("{before} {part}")),
+                    Some(before) => self.builtin("concat", &cat!(before, " ", part)),
                     None => part,
                 });
             }
@@ -135,16 +135,16 @@ impl<'a> Compiler<'a> {
     }
 
     pub fn joined(&mut self, a: &Value, b: &Value) -> Value {
-        Value { code: self.builtin("concat", &format!("{} {}", a.code, b.code)), ty: Type::Str }
+        Value { code: self.builtin("concat", &cat!(a.code, " ", b.code)), ty: Type::Str }
     }
 
     /// `===` by what they say; `<` by their UTF-16 units, as JavaScript does.
     pub fn compare_text(&mut self, name: &str, a: &Value, b: &Value) -> Value {
-        let args = format!("{} {}", a.code, b.code);
+        let args = cat!(a.code, " ", b.code);
         let code = match name {
             "eq" => self.same_text(&args),
-            "ne" => format!("(i32.eqz {})", self.same_text(&args)),
-            _ => format!("(i32.{name}_s {} (i32.const 0))", self.builtin("compare", &args)),
+            "ne" => cat!("(i32.eqz ", self.same_text(&args), ")"),
+            _ => cat!("(i32.", name, "_s ", self.builtin("compare", &args), " (i32.const 0))"),
         };
         Value { code, ty: Type::Bool }
     }
@@ -152,7 +152,7 @@ impl<'a> Compiler<'a> {
     fn same_text(&mut self, args: &str) -> String {
         self.strings.compares = true;
         self.builtin("equals", "");
-        format!("(call $text.same {args})")
+        cat!("(call $text.same ", args, ")")
     }
 
     pub fn text_length(&mut self, s: &Value) -> Value {
@@ -199,7 +199,7 @@ impl<'a> Compiler<'a> {
     }
 
     pub fn string_imports(&self) -> Vec<String> {
-        let builtins = self.strings.builtins.iter().map(|(name, ty)| format!("(import \"wasm:js-string\" \"{name}\" (func $js-string.{name} {ty}))"));
+        let builtins = self.strings.builtins.iter().map(|(name, ty)| cat!("(import \"wasm:js-string\" \"", name, "\" (func $js-string.", name, " ", ty, "))"));
         builtins.chain(self.strings.literals.iter().enumerate().map(|(n, l)| format!("(import \"\" \"{}\" (global $text.{n} (ref extern)))", quoted(l)))).collect()
     }
 
@@ -208,7 +208,7 @@ impl<'a> Compiler<'a> {
         if self.strings.builtins.is_empty() && self.strings.literals.is_empty() {
             return "null".into();
         }
-        let names: Vec<_> = self.strings.builtins.iter().map(|b| format!("\"{}\"", b.0)).collect();
+        let names: Vec<_> = self.strings.builtins.iter().map(|b| cat!("\"", b.0, "\"")).collect();
         format!("{{ \"builtins\": \"js-string\", \"functions\": [{}], \"constants\": \"\" }}", names.join(", "))
     }
 

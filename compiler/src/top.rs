@@ -29,7 +29,7 @@ impl<'a> Compiler<'a> {
     }
 
     pub fn read_global(&self, g: &Global<'a>) -> String {
-        let code = format!("(global.get ${})", g.name);
+        let code = cat!("(global.get $", g.name, ")");
         if self.starts_full(g) { code } else { Self::checked(code, &g.ty) }
     }
 
@@ -43,10 +43,10 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let (init, missing) = (g.init.expect("starts full"), self.missing.len());
-            let export = self.export_to_others(g.span, &g.name).map_or(String::new(), |k| format!(" (export \"{k}\")"));
+            let export = self.export_to_others(g.span, &g.name).map_or(String::new(), |k| cat!(" (export \"", k, "\")"));
             let line = self.at_the_top(init, &g.ty, &HashMap::default()).map(|v| {
                 let ty = self.types.wasm(&g.ty);
-                if g.constant { format!("(global ${}{export} {ty} {})", g.name, v.0) } else { format!("(global ${}{export} (mut {ty}) {})", g.name, v.0) }
+                if g.constant { cat!("(global $", g.name, export, " ", ty, " ", v.0, ")") } else { cat!("(global $", g.name, export, " (mut ", ty, ") ", v.0, ")") }
             });
             if line.is_err() && self.missing.len() > missing {
                 // a copy of a class that was missing: the files are read again with it (compiler.rs, with_loaded), and in the same order
@@ -75,8 +75,8 @@ impl<'a> Compiler<'a> {
             Expression::Identifier(i) if want.is_reference() => {
                 let g = self.global(i.name.as_str(), i.span).map(|g| self.globals[g].clone());
                 match g {
-                    Some(g) if g.constant && self.full.contains(&g.name) => (format!("(global.get ${})", g.name), g.ty),
-                    _ => return self.no_constant(i.span, &format!("{} is no const object written before this", i.name)),
+                    Some(g) if g.constant && self.full.contains(&g.name) => (cat!("(global.get $", g.name, ")"), g.ty),
+                    _ => return self.no_constant(i.span, &cat!(i.name, " is no const object written before this")),
                 }
             }
             Expression::NullLiteral(_) if want.accepts_null() => (self.types.zero_of(want), want.clone()),
@@ -93,14 +93,14 @@ impl<'a> Compiler<'a> {
                 let length = self.argument(length)?;
                 let (count, count_ty) = self.at_the_top(length, &Type::I32, given)?;
                 self.check_fits(length.span(), &Type::I32, &count_ty)?;
-                (format!("(array.new_default {} {count})", self.types.array(elem)), ty)
+                (cat!("(array.new_default ", self.types.array(elem), " ", count, ")"), ty)
             }
             Expression::ArrayExpression(a) => {
                 let Type::Array(elem) = want.sure().clone() else { return self.no_constant(a.span, "an array stands where none is needed") };
                 let mut items = String::new();
                 for item in &a.elements {
                     let Some(item) = item.as_expression() else { return self.fail(item.span(), "each place of an array is written out") };
-                    items = format!("{items} {}", self.at_the_top(item, &elem.ty, given)?.0);
+                    items = cat!(items, " ", self.at_the_top(item, &elem.ty, given)?.0);
                 }
                 (format!("(array.new_fixed {} {}{items})", self.types.array(&elem), a.elements.len()), Type::Array(elem))
             }
@@ -132,15 +132,15 @@ impl<'a> Compiler<'a> {
         };
         let Some(class) = found else { return self.fail(n.span, "new is for a class of this file") };
         if self.classes[class].view.is_some() || self.foreign.classes.contains_key(&class) || self.foreign_base(class).is_some() {
-            return self.no_constant(n.span, &format!("{name} is a view, or of another module"));
+            return self.no_constant(n.span, &cat!(name, " is a view, or of another module"));
         }
         let mut values = HashMap::default();
         let args = n.arguments.iter().map(|a| self.argument(a)).collect::<Res<Vec<_>>>()?;
         self.constructed(class, n.span, &args, given, &mut values)?;
         let me = self.classes[class].me.clone();
-        let mut code = format!("(struct.new ${}", me.name);
+        let mut code = cat!("(struct.new $", me.name);
         if !self.classes[class].plain {
-            code += &format!(" (global.get ${}.vtable)", me.name);
+            code += &cat!(" (global.get $", me.name, ".vtable)");
         }
         for f in self.classes[class].all_fields.clone() {
             let value = match (values.remove(f.name), f.init) {
@@ -153,7 +153,7 @@ impl<'a> Compiler<'a> {
                 }
                 (None, None) => self.types.zero_of(&f.ty),
             };
-            code = format!("{code} {value}");
+            code = cat!(code, " ", value);
         }
         Ok((code + ")", Type::Ref(me)))
     }
@@ -186,7 +186,7 @@ impl<'a> Compiler<'a> {
             }
             let field = field_set(s).and_then(|(m, a)| self.classes[owner].all_fields.iter().find(|f| f.name == self.src.text_of(m.name)).map(|f| (f.name, f.ty.clone(), a)));
             let Some((name, ty, a)) = field else {
-                return self.no_constant(at, &format!("the constructor of {} does more than set its fields", self.classes[owner].me.name));
+                return self.no_constant(at, &cat!("the constructor of ", self.classes[owner].me.name, " does more than set its fields"));
             };
             let v = self.at_the_top(&a.right, &ty, &mine)?;
             values.insert(name, v.0);

@@ -79,7 +79,7 @@ impl Method<'_> {
     }
 
     pub fn wat_name(&self) -> String {
-        format!("${}.{}", self.class.name, self.name)
+        cat!("$", self.class.name, ".", self.name)
     }
 }
 
@@ -498,7 +498,7 @@ fn tell(told: &mut Told, job: &Unbuilt, done: &Res<()>) {
         Unbuilt::Generics => told.add(e, None),
         Unbuilt::Turned(part) => {
             let how = crate::features::turned(part).map(|(_, _, how)| how).unwrap_or_default();
-            told.add(e, Some(&format!(" (with {how}: a side that this build does not take)")));
+            told.add(e, Some(&cat!(" (with ", how, ": a side that this build does not take)")));
         }
     }
 }
@@ -722,7 +722,7 @@ fn foreseen(texts: &crate::files::Texts) -> (bool, std::collections::BTreeSet<St
             if let Some(feature) = rest.strip_prefix("$wts.feature.") {
                 parts.insert(name(at + rest.len() - feature.len()).to_string());
             } else if let Some(define) = rest.strip_prefix("$wts.define.") {
-                parts.insert(format!("define.{}", name(at + rest.len() - define.len())));
+                parts.insert(cat!("define.", name(at + rest.len() - define.len())));
             } else if let Some(said) = rest.strip_prefix("<\"").filter(|_| text[..at].ends_with("When") || text[..at].ends_with("Unless")) {
                 for part in said.split('"').next().unwrap_or_default().split('&') {
                     let part = part.trim().trim_start_matches('!');
@@ -760,7 +760,7 @@ impl Told {
                 continue;
             }
             match (place_of(line), each.last_mut()) {
-                (None, Some(last)) => last.1 += &format!("\n{line}"),
+                (None, Some(last)) => last.1 += &cat!("\n", line),
                 (place, _) => each.push((place, line.to_string())),
             }
         }
@@ -1172,7 +1172,7 @@ impl<'a> Compiler<'a> {
             if self.broken_at.iter().any(|b| b.start <= at.start && at.start < b.end) {
                 continue;
             }
-            let told = format!("{}: {message}", self.src.place(*at));
+            let told = cat!(self.src.place(*at), ": ", message);
             if !self.errors.contains(&told) {
                 self.errors.push(told);
                 self.early.push(*at);
@@ -1270,7 +1270,7 @@ impl<'a> Compiler<'a> {
     /// What a message that [from] does not go where [to] is needed adds, where the names of the two do not say it.
     pub fn why_not(to: &Type, from: &Type) -> String {
         match (to, from) {
-            (Type::Interface(i), Type::Ref(c)) => format!(": {} does not say `implements {}`", c.name, i.name),
+            (Type::Interface(i), Type::Ref(c)) => cat!(": ", c.name, " does not say `implements ", i.name, "`"),
             (Type::Array(to), Type::Array(from)) if from.readonly && !to.readonly => ": the one given is readonly, the one needed is written".into(),
             _ => String::new(),
         }

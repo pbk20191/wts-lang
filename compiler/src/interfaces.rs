@@ -71,7 +71,7 @@ pub fn answered(out: &mut [String], sites: &[AskedSite]) {
             }
         }
         waits.retain(|&k: &usize| {
-            let made = sites[k].classes.iter().any(|c| of.get(&format!("${c}.vtable")).is_some_and(|i| seen.contains(i)));
+            let made = sites[k].classes.iter().any(|c| of.get(&cat!("$", c, ".vtable")).is_some_and(|i| seen.contains(i)));
             if made {
                 live.insert(k);
                 work.extend(of.get(&sites[k].function));
@@ -85,7 +85,7 @@ pub fn answered(out: &mut [String], sites: &[AskedSite]) {
     for text in out.iter_mut().filter(|t| t.contains("(;one:")) {
         for k in text.match_indices("(;one:").filter_map(|(at, m)| site(text, at + m.len())).collect::<Vec<_>>() {
             let (head, tail) = (format!("(call (;one:{k};){}", sites[k].function), format!("(;end:{k};)"));
-            let (now, end) = if live.contains(&k) { (format!("(call {}", sites[k].function), String::new()) } else { (format!("(call_ref $method.{}.t", sites[k].kind), " (ref.null nofunc)".to_string()) };
+            let (now, end) = if live.contains(&k) { (cat!("(call ", sites[k].function), String::new()) } else { (format!("(call_ref $method.{}.t", sites[k].kind), " (ref.null nofunc)".to_string()) };
             *text = text.replace(&head, &now).replace(&tail, &end);
         }
     }
@@ -156,8 +156,8 @@ impl<'a> Compiler<'a> {
             let mut name = self.src.text_of(m.key.span());
             match m.kind {
                 TSMethodSignatureKind::Method => {}
-                TSMethodSignatureKind::Get => name = self.arena.alloc_str(&format!("get:{name}")),
-                TSMethodSignatureKind::Set => name = self.arena.alloc_str(&format!("set:{name}")),
+                TSMethodSignatureKind::Get => name = self.arena.alloc_str(&cat!("get:", name)),
+                TSMethodSignatureKind::Set => name = self.arena.alloc_str(&cat!("set:", name)),
             }
             if self.interfaces[id].methods.iter().any(|a| a.name == name) {
                 return self.fail(m.span, format!("{name} is declared twice"));
@@ -287,19 +287,19 @@ impl<'a> Compiler<'a> {
             return Vec::new();
         }
         let slots: Vec<_> = self.interface_slots().map(|(name, m)| format!("(field ${name} (ref null $method.{}.t))", m.kind)).collect();
-        let mut out = vec![format!("  (type $VObject.vt (sub (struct {IT})))"), "  (type $VObject (sub (struct (field $vt (ref $VObject.vt)))))".into()];
+        let mut out = vec![cat!("  (type $VObject.vt (sub (struct ", IT, ")))"), "  (type $VObject (sub (struct (field $vt (ref $VObject.vt)))))".into()];
         if self.units.is_some() {
             out.extend(self.unit_interface_types());
             return out;
         }
         if !slots.is_empty() {
-            out.push(format!("  (type $VObject.it (struct {}))", slots.join(" ")));
+            out.push(cat!("  (type $VObject.it (struct ", slots.join(" "), "))"));
         }
         out
     }
 
     pub fn interface_slots(&self) -> impl Iterator<Item = (String, &Asked<'a>)> {
-        self.interfaces.iter().flat_map(|i| i.methods.iter().map(move |m| (format!("{}.{}", i.me.name, m.name), m)))
+        self.interfaces.iter().flat_map(|i| i.methods.iter().map(move |m| (cat!(i.me.name, ".", m.name), m)))
     }
 
     /// What the table of [class] has in the slots of the interfaces: a function's name, or the type of the null.
@@ -316,7 +316,7 @@ impl<'a> Compiler<'a> {
     fn asked(&self, interface: InterfaceId, name: &str) -> Option<(String, Asked<'a>)> {
         let i = &self.interfaces[interface];
         match i.methods.iter().find(|m| m.name == name) {
-            Some(m) => Some((format!("{}.{name}", i.me.name), m.clone())),
+            Some(m) => Some((cat!(i.me.name, ".", name), m.clone())),
             None => i.extends.iter().find_map(|&up| self.asked(up, name)),
         }
     }
@@ -324,7 +324,7 @@ impl<'a> Compiler<'a> {
     pub fn first_slot(&self, interface: InterfaceId) -> Option<String> {
         let i = &self.interfaces[interface];
         match i.methods.first() {
-            Some(m) => Some(format!("{}.{}", i.me.name, m.name)),
+            Some(m) => Some(cat!(i.me.name, ".", m.name)),
             None => i.extends.iter().find_map(|&up| self.first_slot(up)),
         }
     }
@@ -379,18 +379,18 @@ impl<'a> Compiler<'a> {
     /// `i.x`, where the interface says `get x(): T`.
     pub fn interface_get(&mut self, object: &Value, name: &str) -> Option<Value> {
         let Type::Interface(i) = &object.ty else { return None };
-        let (slot, m) = self.asked(i.id, &format!("get:{name}"))?;
+        let (slot, m) = self.asked(i.id, &cat!("get:", name))?;
         Some(self.call_slot(i.id, &slot, &m, object, ""))
     }
 
     /// What `i.x = v` takes.
     pub fn interface_sets(&self, object: &Type, name: &str) -> Option<Type> {
         let Type::Interface(i) = object else { return None };
-        self.asked(i.id, &format!("set:{name}")).map(|(_, m)| m.params[0].ty.clone())
+        self.asked(i.id, &cat!("set:", name)).map(|(_, m)| m.params[0].ty.clone())
     }
 
     pub fn interface_set(&mut self, interface: &ClassRef, object: &str, name: &str, v: &str) -> String {
-        let (slot, m) = self.asked(interface.id, &format!("set:{name}")).expect("found before");
+        let (slot, m) = self.asked(interface.id, &cat!("set:", name)).expect("found before");
         self.call_slot(interface.id, &slot, &m, &Value { code: object.into(), ty: Type::Interface(interface.clone()) }, v).code
     }
 }

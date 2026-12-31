@@ -5,6 +5,23 @@
 //! oxc parses the source. The compiler checks it alone: null flow, members, definite assignment and the rest that TypeScript would say
 //! (sound.rs, nulls.rs, fields.rs, access.rs), also of what the build does not translate (compiler.rs, check_unbuilt).
 
+/// Texts joined, in one allocation of the length of all of them: what `format!` does for pieces that are texts already, without
+/// growing the string as it goes (translation joins many such pieces).
+macro_rules! cat {
+    ($($piece:expr),+ $(,)?) => {
+        $crate::joined(&[$(::core::convert::AsRef::<str>::as_ref(&$piece)),+])
+    };
+}
+
+/// [cat]: the pieces in one string, made once at its length.
+pub fn joined(pieces: &[&str]) -> String {
+    let mut text = String::with_capacity(pieces.iter().map(|p| p.len()).sum());
+    for piece in pieces {
+        text.push_str(piece);
+    }
+    text
+}
+
 pub mod absent;
 pub mod access;
 pub mod alias;

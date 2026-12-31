@@ -21,8 +21,8 @@ fn conversion(to: &Type, from: &Type) -> Option<String> {
         (Type::I32, Type::I64) => "i32.wrap_i64".into(),
         (Type::F64, Type::F32) => "f64.promote_f32".into(),
         (Type::F32, Type::F64) => "f32.demote_f64".into(),
-        _ if to.is_whole() => format!("{t}.trunc_sat_{f}_s"),
-        _ => format!("{t}.convert_{f}_s"),
+        _ if to.is_whole() => cat!(t, ".trunc_sat_", f, "_s"),
+        _ => cat!(t, ".convert_", f, "_s"),
     })
 }
 
@@ -123,7 +123,7 @@ impl<'a> Compiler<'a> {
         }
         let params = self.constructor_params(self.classes[class].constructor_owner);
         let args = self.given(e.span, &params, &e.arguments)?.join(" ");
-        Ok(Value { code: format!("(call ${}.new {args})", me.name), ty: Type::Ref(me) })
+        Ok(Value { code: cat!("(call $", me.name, ".new ", args, ")"), ty: Type::Ref(me) })
     }
 
     fn new_array(&mut self, e: &'a NewExpression<'a>, want: Option<&Type>) -> Res<Value> {
@@ -146,7 +146,7 @@ impl<'a> Compiler<'a> {
         let length = self.argument(length)?;
         let n = self.expr(length, Some(&Type::I32))?;
         match (&ty, &n.ty) {
-            (Type::Array(elem), Type::I32) => Ok(Value { code: format!("(array.new_default {} {})", self.types.array(elem), n.code), ty }),
+            (Type::Array(elem), Type::I32) => Ok(Value { code: cat!("(array.new_default ", self.types.array(elem), " ", n.code, ")"), ty }),
             _ => self.fail(e.span, "the length of an array is an i32"),
         }
     }
@@ -205,7 +205,7 @@ impl<'a> Compiler<'a> {
             if method.is_abstract() {
                 return self.fail(e.span, format!("super.{name} is abstract: there is no function to call"));
             }
-            return Ok(Value { code: format!("(call {} (local.get $this) {})", method.wat_name(), self.method_args(e, &method)?), ty: method.ret });
+            return Ok(Value { code: cat!("(call ", method.wat_name(), " (local.get $this) ", self.method_args(e, &method)?, ")"), ty: method.ret });
         }
         self.call_method(e, m, name)
     }
@@ -227,7 +227,7 @@ impl<'a> Compiler<'a> {
             if !v.ty.is_number() {
                 return self.fail(e.span, format!("{name}(x) takes a number"));
             }
-            let code = conversion(&to, &v.ty).map_or(v.code.clone(), |op| format!("({op} {})", v.code));
+            let code = conversion(&to, &v.ty).map_or(v.code.clone(), |op| cat!("(", op, " ", v.code, ")"));
             return Ok(Value { code, ty: to });
         }
         if let Some(l) = &held
@@ -302,7 +302,7 @@ impl<'a> Compiler<'a> {
         let after = if matches!(ty, Type::Never) { " (unreachable)" } else { "" };
         let mut args = self.given(e.span, &params, &e.arguments)?;
         self.foreign_args(&name, &mut args);
-        Ok(Value { code: format!("(call ${name} {}){after}", args.join(" ")), ty })
+        Ok(Value { code: cat!("(call $", name, " ", args.join(" "), ")", after), ty })
     }
 
     /// The copy of the generic method [base] that [e] calls: for the types written there, or found from what is given.
@@ -323,7 +323,7 @@ impl<'a> Compiler<'a> {
         let copy = self.generic_copy(e, name, base, f)?;
         let mut v = self.call_function(e, copy)?;
         let after = "(call ".len() + v.code["(call ".len()..].find(' ').expect("a call has a name");
-        v.code.insert_str(after, &format!(" {object}"));
+        v.code.insert_str(after, &cat!(" ", object));
         Ok(v)
     }
 
@@ -350,7 +350,7 @@ impl<'a> Compiler<'a> {
             return self.call_generic(e, name, &base, &o.code);
         }
         if let Some(feature) = class.as_ref().and_then(|c| self.when_method(c.id, name)) {
-            let shown = format!("{}()", self.src.text_of(m.span));
+            let shown = cat!(self.src.text_of(m.span), "()");
             self.when_guard(feature, &shown, e.span)?;
         }
         let method = class.as_ref().and_then(|c| self.method(c.id, name)).cloned();
@@ -372,11 +372,11 @@ impl<'a> Compiler<'a> {
         let said = |code: String| if method.said.is_some() { Self::checked(code, &ty) } else { code };
         // an object from another module may be of a class below that this one does not see (shared.rs): through the table
         if !self.is_slot(method) || !(method.is_abstract() || (self.classes[class.id].shared && self.is_open(class.id)) || self.is_overridden_below(class.id, name)) {
-            return Value { code: said(format!("(call {} {} {args})", method.wat_name(), object.code)), ty };
+            return Value { code: said(cat!("(call ", method.wat_name(), " ", object.code, " ", args, ")")), ty };
         }
         let Twice { first, again } = self.twice(object, args);
         let table = &self.classes[self.classes[method.intro].table].me.name;
-        let code = format!("(call_ref ${} {first} {args} (struct.get ${table}.vt ${name} (struct.get ${} $vt {again})))", self.slot_type(method), class.name);
+        let code = cat!("(call_ref $", self.slot_type(method), " ", first, " ", args, " (struct.get $", table, ".vt $", name, " (struct.get $", class.name, " $vt ", again, ")))");
         Value { code: said(code), ty }
     }
 
@@ -394,11 +394,11 @@ impl<'a> Compiler<'a> {
             if let Some(outer) = &signature.outer {
                 for (arg, theirs) in args.iter_mut().zip(&outer.params) {
                     if theirs.starts_with("(ref $") {
-                        *arg = format!("(ref.as_non_null {arg})");
+                        *arg = cat!("(ref.as_non_null ", arg, ")");
                     }
                 }
             }
-            return Ok(Value { code: format!("(call_ref {ty} {} {})", args.join(" "), v.code), ty: signature.ret.clone() });
+            return Ok(Value { code: cat!("(call_ref ", ty, " ", args.join(" "), " ", v.code, ")"), ty: signature.ret.clone() });
         }
         let Type::Fn(signature) = &v.ty else { return self.fail(e.span, "what is called is a function, a method or a function value") };
         let n = self.types.signature(signature);
@@ -422,6 +422,6 @@ impl<'a> Compiler<'a> {
         let owner = self.classes[base].constructor_owner;
         let params = self.constructor_params(owner);
         let args = self.given(e.span, &params, &e.arguments)?.join(" ");
-        Ok(owner.map_or(String::new(), |o| format!("(call ${}.constructor (local.get $this) {args})", self.classes[o].me.name)))
+        Ok(owner.map_or(String::new(), |o| cat!("(call $", self.classes[o].me.name, ".constructor (local.get $this) ", args, ")")))
     }
 }

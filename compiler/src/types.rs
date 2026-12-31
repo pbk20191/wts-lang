@@ -268,7 +268,7 @@ impl TypeTables {
     /// The type of a bare reference: `$bare.N`, or the type of the other module.
     pub fn bare_type(&mut self, t: &Rc<Signature>) -> String {
         if let Some(outer) = &t.outer {
-            return format!("${}", outer.id);
+            return cat!("$", outer.id);
         }
         let n = self.signature_id(t);
         self.bare.insert(n);
@@ -278,7 +278,7 @@ impl TypeTables {
     fn signature_id(&mut self, t: &Rc<Signature>) -> usize {
         let params: Vec<_> = t.params.iter().map(|p| self.wasm(p)).collect();
         let ret = if t.ret.is_void() { String::new() } else { self.wasm(&t.ret) };
-        let key = format!("{} > {ret}", params.join(" "));
+        let key = cat!(params.join(" "), " > ", ret);
         *self.signature_ids.entry(key).or_insert_with(|| {
             self.signatures.push(t.clone());
             self.signatures.len() - 1
@@ -288,7 +288,7 @@ impl TypeTables {
     /// The type of an array: `$arr.N`, or that of the other module.
     pub fn array(&mut self, t: &Rc<Elem>) -> String {
         if let Some(outer) = &t.outer {
-            return format!("${}", outer.id);
+            return cat!("$", outer.id);
         }
         let key = self.storage(t);
         let n = *self.array_ids.entry(key).or_insert_with(|| {
@@ -299,7 +299,7 @@ impl TypeTables {
     }
 
     pub fn method<'t>(&mut self, params: impl IntoIterator<Item = &'t Type>, ret: &Type) -> usize {
-        let key = format!("{}{}", self.params(params), self.result(ret));
+        let key = cat!(self.params(params), self.result(ret));
         *self.method_ids.entry(key.clone()).or_insert_with(|| {
             self.methods.push(key);
             self.methods.len() - 1
@@ -332,11 +332,11 @@ impl TypeTables {
     /// The type of a local, a field, a parameter: `(ref $T)` for `T`, `(ref null $T)` for `T | null`.
     pub fn wasm(&mut self, t: &Type) -> String {
         match t {
-            Type::Array(e) => format!("(ref {})", self.array(e)),
-            Type::Ref(c) => format!("(ref ${})", c.name),
+            Type::Array(e) => cat!("(ref ", self.array(e), ")"),
+            Type::Ref(c) => cat!("(ref $", c.name, ")"),
             Type::Interface(_) => "(ref $VObject)".into(),
             Type::Fn(s) => format!("(ref $clo.{})", self.signature(s)),
-            Type::Bare(s) => format!("(ref {})", self.bare_type(s)),
+            Type::Bare(s) => cat!("(ref ", self.bare_type(s), ")"),
             Type::Extern | Type::Str => "externref".into(),
             Type::Exn => "exnref".into(),
             Type::Thrown => "anyref".into(),
@@ -352,11 +352,11 @@ impl TypeTables {
 
     pub fn null_of(&mut self, t: Option<&Type>) -> String {
         match t {
-            Some(Type::Array(e)) => format!("(ref.null {})", self.array(e)),
-            Some(Type::Ref(c)) => format!("(ref.null ${})", c.name),
+            Some(Type::Array(e)) => cat!("(ref.null ", self.array(e), ")"),
+            Some(Type::Ref(c)) => cat!("(ref.null $", c.name, ")"),
             Some(Type::Interface(_)) => "(ref.null $VObject)".into(),
             Some(Type::Fn(s)) => format!("(ref.null $clo.{})", self.signature(s)),
-            Some(Type::Bare(s)) => format!("(ref.null {})", self.bare_type(s)),
+            Some(Type::Bare(s)) => cat!("(ref.null ", self.bare_type(s), ")"),
             Some(Type::Extern | Type::Str) => "(ref.null extern)".into(),
             Some(Type::Exn) => "(ref.null exn)".into(),
             Some(Type::Thrown) => "(ref.null any)".into(),
@@ -371,7 +371,7 @@ impl TypeTables {
         if matches!(t, Type::V128) {
             return "(v128.const i64x2 0 0)".into();
         }
-        if t.takes_null() { self.null_of(Some(t)) } else { format!("({}.const 0)", self.wasm(t)) }
+        if t.takes_null() { self.null_of(Some(t)) } else { cat!("(", self.wasm(t), ".const 0)") }
     }
 
     /// A type as a message and the name of a generic's copy show it.
@@ -380,25 +380,25 @@ impl TypeTables {
             Type::Ref(c) | Type::Interface(c) | Type::View(c) => c.name.to_string(),
             Type::Fn(s) => format!("fn.{}", self.signature(s)),
             Type::Bare(s) => self.bare_type(s)[1..].to_string(),
-            Type::Callee(c) => format!("@{}", c.wat),
+            Type::Callee(c) => cat!("@", c.wat),
             Type::Array(e) => match e.pack {
                 _ if e.outer.is_some() => self.array(e)[1..].to_string(),
                 Some(p) => format!("{}{}[]", if p.signed { 'i' } else { 'u' }, p.bits),
-                None => format!("{}[]", self.show(&e.ty)),
+                None => cat!(self.show(&e.ty), "[]"),
             },
-            Type::Maybe(t) => format!("{}|null", t.kind()),
-            Type::Opt(t) => format!("{}|null", self.show(t)),
+            Type::Maybe(t) => cat!(t.kind(), "|null"),
+            Type::Opt(t) => cat!(self.show(t), "|null"),
             _ => t.kind().into(),
         }
     }
 
     /// `(param T) (param U)`: the parameters of a type or an import.
     pub fn params<'t>(&mut self, types: impl IntoIterator<Item = &'t Type>) -> String {
-        types.into_iter().map(|t| format!("(param {})", self.wasm(t))).collect::<Vec<_>>().join(" ")
+        types.into_iter().map(|t| cat!("(param ", self.wasm(t), ")")).collect::<Vec<_>>().join(" ")
     }
 
     /// ` (result T)`, or nothing for void.
     pub fn result(&mut self, t: &Type) -> String {
-        if matches!(t, Type::Void | Type::Never) { String::new() } else { format!(" (result {})", self.wasm(t)) }
+        if matches!(t, Type::Void | Type::Never) { String::new() } else { cat!(" (result ", self.wasm(t), ")") }
     }
 }
