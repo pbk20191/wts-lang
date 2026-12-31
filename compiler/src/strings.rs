@@ -20,6 +20,8 @@ pub struct Strings {
     builtins: Vec<(&'static str, String)>,
     /// `${n}` of an i32 is somewhere.
     pub writes_i32: bool,
+    /// Two texts are compared with `===` or `!==` somewhere.
+    compares: bool,
     /// Where the first text or the first type string is: said when the build has no strings of JavaScript.
     pub at: Option<Span>,
 }
@@ -39,6 +41,14 @@ const I32_TEXT: &str = "\
     (local.set $i (i32.sub (local.get $i) (i32.const 1)))
     (array.set $ARR (local.get $a) (local.get $i) (i32.const 45))))
   (call $js-string.fromCharCodeArray (local.get $a) (local.get $i) (i32.const 11)))";
+
+/// `$text.same`: `===` of two texts, either of which may be null. The builtin is not asked about a null: beside a string it is
+/// 0 in V8 and SpiderMonkey, and a trap in JavaScriptCore (Safari 27.4, Bun 1.5.0).
+const TEXT_SAME: &str = "\
+(func $text.same (param $a externref) (param $b externref) (result i32)
+  (if (result i32) (i32.or (ref.is_null (local.get $a)) (ref.is_null (local.get $b)))
+    (then (i32.and (ref.is_null (local.get $a)) (ref.is_null (local.get $b))))
+    (else (call $js-string.equals (local.get $a) (local.get $b)))))";
 
 /// A text between quotes in WAT.
 fn quoted(s: &str) -> String {
@@ -132,11 +142,17 @@ impl<'a> Compiler<'a> {
     pub fn compare_text(&mut self, name: &str, a: &Value, b: &Value) -> Value {
         let args = format!("{} {}", a.code, b.code);
         let code = match name {
-            "eq" => self.builtin("equals", &args),
-            "ne" => format!("(i32.eqz {})", self.builtin("equals", &args)),
+            "eq" => self.same_text(&args),
+            "ne" => format!("(i32.eqz {})", self.same_text(&args)),
             _ => format!("(i32.{name}_s {} (i32.const 0))", self.builtin("compare", &args)),
         };
         Value { code, ty: Type::Bool }
+    }
+
+    fn same_text(&mut self, args: &str) -> String {
+        self.strings.compares = true;
+        self.builtin("equals", "");
+        format!("(call $text.same {args})")
     }
 
     pub fn text_length(&mut self, s: &Value) -> Value {
@@ -194,6 +210,10 @@ impl<'a> Compiler<'a> {
         }
         let names: Vec<_> = self.strings.builtins.iter().map(|b| format!("\"{}\"", b.0)).collect();
         format!("{{ \"builtins\": \"js-string\", \"functions\": [{}], \"constants\": \"\" }}", names.join(", "))
+    }
+
+    pub fn text_same(&self) -> Option<&'static str> {
+        self.strings.compares.then_some(TEXT_SAME)
     }
 
     pub fn i32_text(&mut self) -> Option<String> {
