@@ -186,15 +186,21 @@ pub fn key(tool: &str, plan: &Plan, input: &[u8], map_in: Option<&[u8]>) -> Stri
     cache::hex(&cache::sha256(text.as_bytes()))
 }
 
-/// wasm-opt with [args], as it is: its stdout and stderr are ours, and so is how it ends.
-fn as_it_is(exe: &str, args: &[String]) -> Result<(), i32> {
-    match Command::new(exe).args(args).status() {
+/// wasm-opt with [args], as it is: how it ends is how this ends.
+fn as_it_is(exe: &str, args: &[String], said: &mut Said) -> Result<(), i32> {
+    let mut command = Command::new(exe);
+    command.args(args);
+    let status = match said {
+        Said::Ours => command.status(),
+        Said::Held(..) => command.output().map(|made| {
+            said.add(&made.stdout, &made.stderr);
+            made.status
+        }),
+    };
+    match status {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(status.code().unwrap_or(1)),
-        Err(e) => {
-            eprintln!("{exe}: {e} (Binaryen's wasm-opt: --wasm-opt=<path>, env WASM_OPT, or the PATH)");
-            Err(1)
-        }
+        Err(e) => said.not_run(exe, &e),
     }
 }
 
@@ -205,7 +211,7 @@ const STDOUT: &str = "stdout";
 const STDERR: &str = "stderr";
 const USED: &str = "used";
 
-fn replay(entry: &Path, plan: &Plan) -> Option<()> {
+fn replay(entry: &Path, plan: &Plan, said: &mut Said) -> Option<()> {
     if !entry.join(USED).exists() {
         return None;
     }
@@ -224,8 +230,7 @@ fn replay(entry: &Path, plan: &Plan) -> Option<()> {
             std::fs::write(file, bytes).ok()?;
         }
     }
-    let _ = std::io::stdout().write_all(&stdout);
-    let _ = std::io::stderr().write_all(&stderr);
+    said.add(&stdout, &stderr);
     let _ = std::fs::File::options().write(true).open(entry.join(USED)).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     Some(())
 }
@@ -257,10 +262,11 @@ fn keep(root: &Path, entry: &Path, plan: &Plan, stdout: &[u8], stderr: &[u8]) ->
 }
 
 /// `wtsc opt <module.wat|.wasm> [--preset dev|release] [--features=..] [--wasm-opt=<path>] [flags of wasm-opt..]`.
-pub fn run(given: Vec<String>) -> Result<(), String> {
+/// Ok: how wasm-opt ended, 0 where it went well.
+pub fn run(given: Vec<String>) -> Result<i32, String> {
     let mut passed = Vec::new();
     let (mut preset_name, mut exe, mut features) = (None, None, Vec::new());
-    if let Some(list) = std::env::var("WTSC_FEATURES").ok().filter(|v| !v.is_empty()) {
+    if let Some(list) = crate::setting::environment("WTSC_FEATURES") {
         crate::features::read_features(&mut features, &list).map_err(|e| format!("WTSC_FEATURES: {e}"))?;
     }
     let mut all = given.into_iter();
@@ -285,52 +291,79 @@ pub fn run(given: Vec<String>) -> Result<(), String> {
         args.extend(passes.iter().map(|p| p.to_string()));
     }
     args.extend(passed);
-    let exe = exe.or_else(|| std::env::var("WASM_OPT").ok().filter(|v| !v.is_empty())).unwrap_or_else(|| "wasm-opt".into());
+    let exe = exe.or_else(|| crate::setting::environment("WASM_OPT")).unwrap_or_else(|| "wasm-opt".into());
 
     let input = plan(&args).map(|p| std::path::absolute(&p.input).unwrap_or_else(|_| PathBuf::from(&p.input)));
     let folder = input.as_ref().and_then(|i| i.parent().and_then(cache::folder));
-    if let Err(code) = cached(&exe, &args, folder.as_deref()) {
-        std::process::exit(code);
+    Ok(cached(&exe, &args, folder.as_deref()).err().unwrap_or(0))
+}
+
+/// Where what wasm-opt says goes.
+pub enum Said {
+    /// To the stdout and stderr of the process.
+    Ours,
+    /// Here: of stdout, of stderr.
+    Held(Vec<u8>, Vec<u8>),
+}
+
+impl Said {
+    fn add(&mut self, stdout: &[u8], stderr: &[u8]) {
+        match self {
+            Said::Ours => {
+                let _ = std::io::stdout().write_all(stdout);
+                let _ = std::io::stderr().write_all(stderr);
+            }
+            Said::Held(out, err) => {
+                out.extend_from_slice(stdout);
+                err.extend_from_slice(stderr);
+            }
+        }
     }
-    Ok(())
+
+    /// wasm-opt could not be started.
+    fn not_run(&mut self, exe: &str, e: &std::io::Error) -> Result<(), i32> {
+        self.add(&[], format!("{exe}: {e} (Binaryen's wasm-opt: --wasm-opt=<path>, env WASM_OPT, or the PATH)\n").as_bytes());
+        Err(1)
+    }
 }
 
 /// wasm-opt with [args], through the cache under [folder] (a `.wts-cache/`; None: no cache), as `wtsc opt` runs it: what it says
 /// on stdout and stderr is said again. Err: how it ended where it failed; it has said why.
 pub fn cached(exe: &str, args: &[String], folder: Option<&Path>) -> Result<(), i32> {
+    through(exe, args, folder, &mut Said::Ours)
+}
+
+/// [cached], what it says going to [said].
+pub fn through(exe: &str, args: &[String], folder: Option<&Path>, said: &mut Said) -> Result<(), i32> {
     let Some(plan) = plan(args) else {
         cache::log("opt not kept: a flag reads or writes a file that the key does not know of, or is not known here");
-        return as_it_is(exe, args);
+        return as_it_is(exe, args, said);
     };
     let input_path = std::path::absolute(&plan.input).unwrap_or_else(|_| PathBuf::from(&plan.input));
     let (Some(root), Ok(input)) = (folder, std::fs::read(&input_path)) else {
-        return as_it_is(exe, args);
+        return as_it_is(exe, args, said);
     };
     let root = root.join(cache::FORM);
     let map_in = match &plan.map_in {
         Some(file) => match std::fs::read(file) {
             Ok(bytes) => Some(bytes),
-            Err(_) => return as_it_is(exe, args),
+            Err(_) => return as_it_is(exe, args, said),
         },
         None => None,
     };
-    let Some(tool) = tool(exe, &root) else { return as_it_is(exe, args) };
+    let Some(tool) = tool(exe, &root) else { return as_it_is(exe, args, said) };
     let key = key(&tool, &plan, &input, map_in.as_deref());
     let entry = root.join("opt").join(&key);
-    if replay(&entry, &plan).is_some() {
+    if replay(&entry, &plan, said).is_some() {
         cache::log(format!("found opt {}", &key[..12]));
         return Ok(());
     }
     cache::log(format!("opt anew {}", &key[..12]));
     let made = match Command::new(exe).args(args).output() {
         Ok(made) => made,
-        Err(e) => {
-            eprintln!("{exe}: {e} (Binaryen's wasm-opt: --wasm-opt=<path>, env WASM_OPT, or the PATH)");
-            return Err(1);
-        }
+        Err(e) => return said.not_run(exe, &e),
     };
-    let _ = std::io::stdout().write_all(&made.stdout);
-    let _ = std::io::stderr().write_all(&made.stderr);
+    said.add(&made.stdout, &made.stderr);
     if !made.status.success() {
         return Err(made.status.code().unwrap_or(1));
     }

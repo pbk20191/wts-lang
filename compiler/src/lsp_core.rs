@@ -106,7 +106,7 @@ fn at(line: &str, column: &str) -> Option<Range> {
 }
 
 /// `file:line:col: what is wrong`, as the compiler refuses (source.rs).
-fn refusal(line: &str) -> Option<(PathBuf, Range, &str)> {
+pub(crate) fn refusal(line: &str) -> Option<(PathBuf, Range, &str)> {
     line.match_indices(": ").find_map(|(end, _)| {
         let mut parts = line[..end].rsplitn(3, ':');
         let (column, row, file) = (parts.next()?, parts.next()?, parts.next()?);

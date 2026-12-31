@@ -1,0 +1,16 @@
+# A program of its own that has wtsc as a library (../../docs/library.md): cargo run --release --manifest-path examples/embed/Cargo.toml
+[package]
+name = "embed"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wtsc = { path = "../../compiler" }
+
+# as the compiler builds itself (../../compiler/Cargo.toml), but for panic = "abort": with "unwind", which is what Cargo has where
+# nothing is said, a fault of the compiler is an error here and not the end of this program
+[profile.release]
+codegen-units = 16

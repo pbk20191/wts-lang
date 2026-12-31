@@ -88,8 +88,10 @@ as JSON beside the module (docs/language.md, section 22).
 | `lang/std/` | `List`, `IntMap`, `StrMap`, `ObjMap`, `BitSet`, views of a memory: `import { List } from 'std/list'` |
 | `docs/language.md` | the language, by topic; its examples are tests |
 | `docs/module.md` | the module itself: results, tables, tags, memories, data, and which types are the same in every module |
+| `docs/library.md` | the compiler as a library of Rust: builds and language servers in a program of your own |
 | `docs/simd.md`, `docs/builtins.md` | SIMD; atomics, `i31`, hints |
 | `examples/hello/` | a first program and a runner for Node |
+| `examples/embed/` | a program in Rust that has the compiler as a library |
 | `release/` | what is handed out: the archives, how they are tried, the notices of others ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)) |
 | `editors/vscode/` | `.wts` in VS Code, with `wtsc` or without: colours, errors as one types, hover, definition, references, completion |
 | `test/` | the tests; one file: `node --test test/lang.test.mjs`; in a browser: `node test/tools/browser.mjs firefox`; in Bun: `bun test ./test/lang.test.mjs`; all of it on a Mac, with a report: `bash test/tools/mac.sh` |

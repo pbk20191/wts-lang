@@ -6,8 +6,7 @@ pub struct TemporaryFolder(PathBuf);
 
 impl TemporaryFolder {
     pub fn new() -> Result<Self, String> {
-        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("wtsc-{}-{clock}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("wtsc-{}", crate::cache::unique()));
         std::fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self(path))
     }

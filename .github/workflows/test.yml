@@ -48,6 +48,14 @@ jobs:
           echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
       - run: npm run build
         id: build
+      # the library (docs/library.md): its own tests, with builds and language servers at once in one process
+      - name: cargo test
+        run: cargo +1.100.1 test --release --manifest-path compiler/Cargo.toml
+      # and a program of its own that has it, with what is built above
+      - name: examples/embed
+        if: runner.os == 'Linux'
+        env: { CARGO_TARGET_DIR: compiler/target }
+        run: cargo +1.100.1 run --release --locked --manifest-path examples/embed/Cargo.toml
       # the language server of the browser, which test/wasm_lsp.test.mjs holds against wtsc lsp
       - run: cargo +1.100.1 build --profile small --target wasm32-unknown-unknown --manifest-path compiler-wasm/Cargo.toml
       - run: npm run hello

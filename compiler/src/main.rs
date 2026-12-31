@@ -101,8 +101,6 @@ struct Arguments {
     wasm: Vec<(String, PathBuf)>,
     features: Vec<&'static str>,
     defines: Vec<(String, features::Define)>,
-    /// What the build is made of besides its files and the table of modules, for the key of the cache (cache.rs).
-    said: Vec<String>,
 }
 
 fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
@@ -156,7 +154,7 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--unsaved" => {
                 let (Some(file), Some(text)) = (value.or_else(|| args.next()), args.next()) else { return Err(format!("--unsaved: a file, and where its text lies\n{}", usage())) };
                 let file = files::normal(&std::path::absolute(&file).map_err(|e| format!("{file}: {e}"))?);
-                files::UNSAVED.lock().expect("one thread").push((file, text.into()));
+                setting::change(|s| s.unsaved.push((file, text.into())));
                 continue;
             }
             "--shared" => {
@@ -179,7 +177,7 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
                 continue;
             }
             "--debug-checks" => {
-                views::CHECKS.store(true, std::sync::atomic::Ordering::Relaxed);
+                setting::change(|s| s.debug_checks = true);
                 continue;
             }
             "-g" => {
@@ -264,60 +262,15 @@ fn files(args: &Arguments) -> Result<(), String> {
     Ok(())
 }
 
-/// The binaries of `--wasm`, each with the hash of its bytes, for the key of the cache.
-fn binaries(base: &Path) -> Vec<String> {
-    let all = foreign::WASM.get().map(Vec::as_slice).unwrap_or_default();
-    all.iter()
-        .map(|(module, path)| {
-            let path = files::normal(&std::path::absolute(path).unwrap_or_else(|_| path.clone()));
-            format!("wasm {module} {} {}", cache::file_hash(&path).unwrap_or_default(), cache::relative(base, &path))
-        })
-        .collect()
-}
-
-/// The build of [sources] in the cache: by all that it is made of but the texts of its files. None: it is not kept.
-fn kept(args: &Arguments, sources: &[PathBuf]) -> Option<cache::Build> {
-    let base = files::normal(sources.first()?.parent()?);
-    let place = |path: &Path| cache::relative(&base, &files::normal(path));
-    let mut said = args.said.clone();
-    said.extend(sources.iter().map(|f| format!("file {}", place(f))));
-    said.push(format!("export-all {} places {} codes {}", args.export_all, args.places, args.codes.is_some()));
-    said.extend(args.modules.0.iter().map(|(name, path)| format!("import {name} {}", place(path))));
-    said.push(format!("reporter {}", args.modules.1));
-    said.extend(args.modules.2.iter().map(|path| format!("shared {}", place(path))));
-    said.extend(binaries(&base));
-    // where the module names a file (-g, and what each code means), it names it from the working folder
-    if args.places || args.codes.is_some() {
-        let here = files::normal(&std::env::current_dir().ok()?);
-        said.push(match here.strip_prefix(&base) {
-            Ok(_) => format!("here {}", place(&here)),
-            Err(_) => format!("here {} from {}", here.display(), base.display()),
-        });
-    }
-    cache::Build::new(&base, &said)
+fn way(args: &Arguments) -> kept::Way {
+    kept::Way { export_all: args.export_all, places: args.places, codes: args.codes.is_some() }
 }
 
 fn translate(args: Arguments) -> Result<(), String> {
     if args.by_modules {
         return by_modules(args);
     }
-    let sources = sources(&args)?;
-    let cache = kept(&args, &sources);
-    let made = match cache.as_ref().and_then(cache::Build::find) {
-        Some(made) => made,
-        None => {
-            let base = sources.first().and_then(|f| f.parent()).map(files::normal).unwrap_or_default();
-            let before = binaries(&base);
-            if let Some(cache) = &cache {
-                cache.watch();
-            }
-            let made = compiler::compile(&sources, &args.modules, args.export_all, args.places)?;
-            if let Some(cache) = &cache {
-                cache.keep(&made, binaries(&base) == before);
-            }
-            made
-        }
-    };
+    let (made, _) = kept::build(&sources(&args)?, &args.modules, way(&args))?;
     for (file, text) in [(&args.codes, made.codes), (&args.names, made.names), (&args.meta, made.meta)] {
         if let Some(file) = file {
             write(file, text)?;
@@ -332,164 +285,23 @@ fn translate(args: Arguments) -> Result<(), String> {
     }
 }
 
-/// `wasm-merge`: env WASM_MERGE, beside the wasm-opt of env WASM_OPT, or that of the PATH.
-fn wasm_merge() -> PathBuf {
-    let exe = if cfg!(windows) { "wasm-merge.exe" } else { "wasm-merge" };
-    from_environment("WASM_MERGE")
-        .map(PathBuf::from)
-        .or_else(|| from_environment("WASM_OPT").map(|o| PathBuf::from(o).with_file_name(exe)).filter(|p| p.exists()))
-        .unwrap_or_else(|| PathBuf::from(exe))
-}
-
-/// `wtsc build --modules <a.wts> -o a.wasm`: each folder of the program is a module, translated by itself and kept in the cache by
-/// itself; the modules are joined by wasm-merge (units.rs). A module that is found in the cache is not translated again.
+/// `wtsc build --modules <a.wts> -o a.wasm`: each folder of the program a module (by_modules.rs).
 fn by_modules(args: Arguments) -> Result<(), String> {
-    use std::collections::{HashMap, HashSet};
     let Some(out) = args.out.clone() else { return Err(format!("--modules writes a binary: -o a.wasm (or a.wat)\n{}", usage())) };
     let to_folder = out.ends_with('/') || out.ends_with('\\') || Path::new(&out).is_dir();
     // --preset dev: each module by itself, through the cache of wtsc opt; release: the program joined, which it has to see whole
-    let preset = args.preset.as_deref().map(|name| opt::preset(name).map(|passes| (name, passes))).transpose()?;
-    if matches!(preset, Some(("release", _))) && to_folder {
-        return Err("--preset release: the program has to be whole for it; -o a.wasm (or a.wat), or --preset dev for each module".into());
+    let (mut each, mut whole) = (None, None);
+    match args.preset.as_deref().map(|name| opt::preset(name).map(|passes| (name, passes))).transpose()? {
+        Some(("release", _)) if to_folder => return Err("--preset release: the program has to be whole for it; -o a.wasm (or a.wat), or --preset dev for each module".into()),
+        Some(("release", passes)) => whole = Some(passes),
+        Some((_, passes)) => each = Some(passes),
+        None => {}
     }
-    let sources = sources(&args)?;
-    let root = files::normal(sources.first().and_then(|f| f.parent()).ok_or_else(usage)?);
-    let graph = compiler::import_graph(&sources, &args.modules)?;
-    let parts = units::units_of(&root, &graph);
-    let module_of: HashMap<PathBuf, String> = parts.iter().flat_map(|u| u.files.iter().map(|f| (f.clone(), u.name.clone()))).collect();
-    let entries: HashSet<PathBuf> = sources.iter().map(|s| files::normal(s)).collect();
-    // where the modules are written: beside the cache, or a folder of their own where there is none
-    let folder = cache::folder(&root).map_or_else(|| std::env::temp_dir().join(format!("wtsc-modules-{}", std::process::id())), |c| c.join("modules"));
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let mut merge: Vec<std::ffi::OsString> = Vec::new();
-    let runtime = folder.join("runtime.wat");
-    merge.extend([runtime.clone().into_os_string(), units::RUNTIME.into()]);
-    let (mut throws, mut looks) = (false, false);
-    let mut codes = Vec::new();
-    let mut found = 0;
-    for (i, unit) in parts.iter().enumerate() {
-        *units::UNITS.lock().expect("one thread") = Some(units::Units {
-            root: root.clone(),
-            own: unit.files.iter().cloned().collect(),
-            module_of: module_of.clone(),
-            entries: entries.clone(),
-            code_base: (i as u32) << 16,
-        });
-        let mut said = args.said.clone();
-        said.push(format!("unit {} base {}", unit.name, i << 16));
-        said.extend(parts.iter().map(|u| format!("module {} {}", u.name, u.files.iter().map(|f| cache::relative(&root, f)).collect::<Vec<_>>().join(" "))));
-        said.extend(sources.iter().map(|f| format!("entry {}", cache::relative(&root, f))));
-        let place = |path: &Path| cache::relative(&root, &files::normal(path));
-        said.push(format!("places {} codes {} export-all {}", args.places, args.codes.is_some(), args.export_all));
-        said.extend(args.modules.0.iter().map(|(name, path)| format!("import {name} {}", place(path))));
-        said.push(format!("reporter {}", args.modules.1));
-        said.extend(args.modules.2.iter().map(|path| format!("shared {}", place(path))));
-        said.extend(binaries(&root));
-        let cache = cache::Build::new(&root, &said);
-        let made = match cache.as_ref().and_then(cache::Build::find) {
-            Some(made) => {
-                found += 1;
-                made
-            }
-            None => {
-                let before = binaries(&root);
-                if let Some(cache) = &cache {
-                    cache.watch();
-                }
-                let made = compiler::compile(&unit.files, &args.modules, args.export_all, args.places).map_err(|e| format!("{e}\n(in the module {})", unit.name));
-                let made = match made {
-                    Ok(made) => made,
-                    Err(e) => {
-                        *units::UNITS.lock().expect("one thread") = None;
-                        return Err(e);
-                    }
-                };
-                if let Some(cache) = &cache {
-                    cache.keep(&made, binaries(&root) == before);
-                }
-                made
-            }
-        };
-        throws |= made.wat.contains(units::THROWN);
-        looks |= made.wat.contains("\"wts.index\"");
-        let file = folder.join(format!("{i}.wat"));
-        write(&file.to_string_lossy(), &made.wat)?;
-        merge.extend([file.into_os_string(), unit.name.clone().into()]);
-        if parts.len() - 1 == i {
-            for (file, text) in [(&args.names, &made.names), (&args.meta, &made.meta)] {
-                if let Some(file) = file {
-                    write(file, text)?;
-                }
-            }
-        }
-        codes.push(made.codes.trim().trim_start_matches('[').trim_end_matches(']').trim().to_string());
-    }
-    *units::UNITS.lock().expect("one thread") = None;
-    write(&runtime.to_string_lossy(), units::runtime_module(throws, looks))?;
-    if let Some(file) = &args.codes {
-        let rows: Vec<_> = codes.into_iter().filter(|c| !c.is_empty()).collect();
-        write(file, format!("[\n{}\n]\n", rows.join(",\n")))?;
-    }
-    if from_environment("WTSC_CACHE_LOG").is_some() {
-        eprintln!("wtsc: {} modules, {found} found in the cache", parts.len());
-    }
-    let tool = wasm_merge();
-    // each module as a binary, made once for each text: wasm-merge reads a binary in a third of the time
-    let binary = |text: &Path| -> Result<std::ffi::OsString, String> {
-        let wat = read(text, |p| std::fs::read(p))?;
-        let made = folder.join("bin").join(format!("{}.wasm", cache::hex(&cache::sha256(&wat))));
-        if !made.exists() {
-            std::fs::create_dir_all(made.parent().expect("in bin/")).map_err(|e| format!("{}: {e}", folder.display()))?;
-            let aside = made.with_extension(format!("{}.tmp", std::process::id()));
-            run_tool(&tool.with_file_name(if cfg!(windows) { "wasm-as.exe" } else { "wasm-as" }), |c| {
-                c.arg(text).arg("-o").arg(&aside).args(features::binaryen().split_whitespace());
-                if args.places {
-                    c.arg("-g");
-                }
-            })?;
-            let _ = std::fs::rename(&aside, &made);
-        }
-        Ok(made.into_os_string())
-    };
-    let wasm_opt = args.wasm_opt.clone().or_else(|| from_environment("WASM_OPT")).unwrap_or_else(|| {
-        let beside = tool.with_file_name(if cfg!(windows) { "wasm-opt.exe" } else { "wasm-opt" });
-        if beside.exists() { beside.to_string_lossy().into() } else { "wasm-opt".into() }
-    });
-    let kept = cache::folder(&root);
-    // wasm-opt through the cache of wtsc opt (opt.rs): the same module with the same flags is read back
-    let optimised = |input: &Path, passes: &[&str], output: &Path| -> Result<(), String> {
-        let mut line: Vec<String> = features::binaryen().split_whitespace().map(String::from).collect();
-        line.extend(passes.iter().map(|p| p.to_string()));
-        if args.places {
-            line.push("-g".into());
-        }
-        line.extend([input.to_string_lossy().into(), "-o".into(), output.to_string_lossy().into()]);
-        opt::cached(&wasm_opt, &line, kept.as_deref()).map_err(|code| format!("wasm-opt ended with {code} (on {})", input.display()))
-    };
-    let mut modules: Vec<(Vec<u8>, std::ffi::OsString)> = Vec::new();
-    for (i, pair) in merge.chunks(2).enumerate() {
-        let made = PathBuf::from(binary(Path::new(&pair[0]))?);
-        let bytes = match preset {
-            Some(("dev", passes)) => {
-                let aside = folder.join(format!("opt-{}-{i}.wasm", std::process::id()));
-                let done = optimised(&made, passes, &aside).and_then(|()| read(&aside, |p| std::fs::read(p)));
-                let _ = std::fs::remove_file(&aside);
-                done?
-            }
-            _ => read(&made, |p| std::fs::read(p))?,
-        };
-        modules.push((bytes, pair[1].clone()));
-    }
-    // --export-all: what each module offers is given the program's name, now that all are known (units.rs)
-    if args.export_all {
-        let exports = modules.iter().map(|(bytes, _)| export_names(bytes)).collect::<Result<Vec<_>, _>>()?;
-        let names = units::export_all_names(&exports);
-        for ((bytes, _), names) in modules.iter_mut().zip(names) {
-            *bytes = renamed_exports(bytes, |e| match names.get(e) {
-                Some(name) => Some(name.clone()),
-                None if units::is_export_all_key(e) => None,
-                None => Some(e.to_string()),
-            })?;
+    let tools = by_modules::Tools::found(args.wasm_opt.clone());
+    let made = by_modules::build(&sources(&args)?, &args.modules, way(&args), each, &tools)?;
+    for (file, text) in [(&args.names, &made.names), (&args.meta, &made.meta), (&args.codes, &made.codes)] {
+        if let Some(file) = file {
+            write(file, text)?;
         }
     }
     // -o a folder: the modules as they are, each a binary, and the order to load them in; nothing is joined
@@ -497,108 +309,15 @@ fn by_modules(args: Arguments) -> Result<(), String> {
         let to = PathBuf::from(&out);
         std::fs::create_dir_all(&to).map_err(|e| format!("{out}: {e}"))?;
         let mut listed = Vec::new();
-        for (i, (bytes, name)) in modules.iter().enumerate() {
+        for (i, (name, bytes)) in made.modules.iter().enumerate() {
             let file = format!("{i}.wasm");
             write(&to.join(&file).to_string_lossy(), bytes)?;
-            listed.push(serde_json::json!({ "name": name.to_string_lossy(), "file": file }));
+            listed.push(serde_json::json!({ "name": name, "file": file }));
         }
         return write(&to.join("modules.json").to_string_lossy(), serde_json::json!({ "version": 1, "modules": listed }).to_string() + "\n");
     }
-    let mut joined_from = Vec::new();
-    for (i, (bytes, name)) in modules.iter().enumerate() {
-        let file = folder.join(format!("in-{}-{i}.wasm", std::process::id()));
-        write(&file.to_string_lossy(), bytes)?;
-        joined_from.extend([file.into_os_string(), name.clone()]);
-    }
-    let joined = folder.join(format!("joined-{}.wasm", std::process::id()));
-    let done = run_tool(&tool, |c| {
-        c.args(&joined_from).arg("-o").arg(&joined).args(features::binaryen().split_whitespace());
-        if args.places {
-            c.arg("-g");
-        }
-    });
-    for file in joined_from.iter().step_by(2) {
-        let _ = std::fs::remove_file(file);
-    }
-    let bytes = done.and_then(|()| read(&joined, |p| std::fs::read(p)));
-    let _ = std::fs::remove_file(&joined);
-    // the names by which the modules reached each other are not exports of the program; nothing else is changed
-    let mut bytes = without_cross_exports(&bytes?)?;
-    if let Some(("release", passes)) = preset {
-        let (whole, done) = (folder.join(format!("whole-{}.wasm", std::process::id())), folder.join(format!("release-{}.wasm", std::process::id())));
-        write(&whole.to_string_lossy(), &bytes)?;
-        let made = optimised(&whole, passes, &done).and_then(|()| read(&done, |p| std::fs::read(p)));
-        let _ = std::fs::remove_file(&whole);
-        let _ = std::fs::remove_file(&done);
-        bytes = made?;
-    }
-    if !out.ends_with(".wat") {
-        return write(&out, bytes);
-    }
-    write(&format!("{out}.wasm"), &bytes)?;
-    let done = run_tool(&tool.with_file_name(if cfg!(windows) { "wasm-dis.exe" } else { "wasm-dis" }), |c| {
-        c.arg(format!("{out}.wasm")).arg("-o").arg(&out).args(features::binaryen().split_whitespace());
-    });
-    let _ = std::fs::remove_file(format!("{out}.wasm"));
-    done
-}
-
-/// The joined module without the exports by which its modules reached each other (`file#name`): those are no exports of the program.
-/// Nothing else of the binary changes, and no index moves.
-pub fn without_cross_exports(wasm: &[u8]) -> Result<Vec<u8>, String> {
-    renamed_exports(wasm, |e| (!e.contains('#')).then(|| e.to_string()))
-}
-
-/// The names of the exports of [wasm].
-fn export_names(wasm: &[u8]) -> Result<Vec<String>, String> {
-    use wasmparser::{Parser, Payload};
-    let mut out = Vec::new();
-    for payload in Parser::new(0).parse_all(wasm) {
-        if let Payload::ExportSection(reader) = payload.map_err(|e| format!("a module: {e}"))? {
-            for e in reader {
-                out.push(e.map_err(|e| format!("a module: {e}"))?.name.to_string());
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// [wasm] with each export by the name that [name] gives it, or without it (None). Nothing else of the binary changes, and no
-/// index moves.
-fn renamed_exports(wasm: &[u8], name: impl Fn(&str) -> Option<String>) -> Result<Vec<u8>, String> {
-    use wasmparser::{Parser, Payload};
-    let mut out = wasm_encoder::Module::new();
-    for payload in Parser::new(0).parse_all(wasm) {
-        match payload.map_err(|e| format!("the joined module: {e}"))? {
-            Payload::ExportSection(reader) => {
-                let mut exports = wasm_encoder::ExportSection::new();
-                for e in reader {
-                    let e = e.map_err(|e| format!("the joined module: {e}"))?;
-                    if let Some(to) = name(e.name) {
-                        exports.export(&to, wasm_encoder::ExportKind::from(e.kind), e.index);
-                    }
-                }
-                out.section(&exports);
-            }
-            other => {
-                if let Some((id, range)) = other.as_section() {
-                    out.section(&wasm_encoder::RawSection { id, data: &wasm[range.start as usize..range.end as usize] });
-                }
-            }
-        }
-    }
-    Ok(out.finish())
-}
-
-/// Runs a tool of Binaryen.
-fn run_tool(tool: &Path, args: impl FnOnce(&mut std::process::Command)) -> Result<(), String> {
-    let mut command = std::process::Command::new(tool);
-    args(&mut command);
-    let done = command.output().map_err(|e| format!("{}: {e} (Binaryen's tools: env WASM_MERGE says where wasm-merge is, and the others are beside it)", tool.display()))?;
-    if !done.status.success() {
-        return Err(format!("{}: {}", tool.file_name().unwrap_or_default().to_string_lossy(), String::from_utf8_lossy(&done.stderr)));
-    }
-    Ok(())
+    let bytes = made.joining.join(&made.modules, whole, &tools)?;
+    if out.ends_with(".wat") { by_modules::text_of(&bytes, &out, &tools) } else { write(&out, bytes) }
 }
 
 fn bind_rust(args: Arguments) -> Result<(), String> {
@@ -706,7 +425,11 @@ fn run() -> Result<(), String> {
         };
     }
     if command.as_deref() == Some("opt") {
-        return opt::run(args.collect());
+        return match opt::run(args.collect())? {
+            0 => Ok(()),
+            // as wasm-opt ended
+            code => std::process::exit(code),
+        };
     }
     if command.as_deref() == Some("binaryen-flags") {
         let args = arguments(args)?;
@@ -716,12 +439,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut args = arguments(args)?;
-    let mut sorted = args.features.clone();
-    sorted.sort_unstable();
-    args.said = vec![format!("features {sorted:?}"), format!("defines {:?}", args.defines), format!("debug-checks {}", views::CHECKS.load(std::sync::atomic::Ordering::Relaxed))];
     features::set(std::mem::take(&mut args.features), std::mem::take(&mut args.defines))?;
     standard(&mut args.modules);
-    let _ = foreign::WASM.set(std::mem::take(&mut args.wasm));
+    setting::change(|s| s.wasm = std::mem::take(&mut args.wasm));
     match command.as_deref() {
         Some("bind-rust") => bind_rust(args).map_err(|e| format!("bind-rust: {e}")),
         Some("files") => files(&args),

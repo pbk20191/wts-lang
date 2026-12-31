@@ -23,10 +23,8 @@ use crate::source::Res;
 use crate::types::{ClassId, ClassRef, Type};
 
 /// `--debug-checks`: an index of a view whose count was said is looked at.
-pub static CHECKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn checks() -> bool {
-    CHECKS.load(std::sync::atomic::Ordering::Relaxed)
+    crate::setting::of(|s| s.debug_checks)
 }
 
 const HOW: &str = "@view(bytes) is how it is written: the bytes from one to the next, and a memory where there are several: @view(16, memory); how the rows of its index are kept, in quotes: @view(4, \"f32\")";

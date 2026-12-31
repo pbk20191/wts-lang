@@ -23,9 +23,7 @@
 //!   The same for a field: its name, or `f<index>`. In the module that is written the types are `$m:Name`.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use oxc_ast::ast::{ClassElement, VariableDeclaration, VariableDeclarationKind};
 use oxc_span::{GetSpan, Span};
@@ -37,9 +35,6 @@ use crate::named::Named;
 use crate::source::Res;
 use crate::syntax::single_name;
 use crate::types::{ClassId, Type};
-
-/// `--wasm m=x.wasm`, each.
-pub static WASM: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
 
 pub struct Binary {
     pub module: String,
@@ -128,11 +123,15 @@ fn abstract_name(ty: AbstractHeapType) -> &'static str {
 
 impl Binary {
     pub fn read(module: &str, path: &std::path::Path) -> Result<Self, String> {
-        let bytes = crate::vfs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Binary::of(module, path, &crate::vfs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
+    }
+
+    /// [bytes], which are shown as [path] where something is wrong with them.
+    pub fn of(module: &str, path: &std::path::Path, bytes: &[u8]) -> Result<Self, String> {
         let text = |e: wasmparser::BinaryReaderError| format!("{}: {e}", path.display());
         let mut b = Binary { module: module.into(), path: path.display().to_string(), types: Vec::new(), groups: Vec::new(), names: Vec::new(), by_name: HashMap::default(), fields: HashMap::default(), functions: Vec::new(), globals: Vec::new() };
         let (mut functions, mut globals, mut exports, mut named) = (Vec::new(), Vec::new(), Vec::new(), HashMap::default());
-        for payload in Parser::new(0).parse_all(&bytes) {
+        for payload in Parser::new(0).parse_all(bytes) {
             match payload.map_err(text)? {
                 Payload::TypeSection(section) => {
                     for group in section {
@@ -545,7 +544,7 @@ pub struct Foreign<'a> {
 impl Foreign<'_> {
     pub fn load() -> Result<Self, String> {
         let mut out = Foreign::default();
-        for (module, path) in WASM.get().map(Vec::as_slice).unwrap_or_default() {
+        for (module, path) in &crate::setting::now().wasm {
             out.binaries.push(Binary::read(module, path)?);
             out.used.push(BTreeSet::new());
         }

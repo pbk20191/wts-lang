@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::compiler::Made;
+use crate::setting::environment;
 use crate::source::Res;
 
 /// What changes when what is kept changes its form.
@@ -84,14 +85,14 @@ fn hash_hex(bytes: &[u8]) -> String {
 /// The hash by which the cache knows a file's text (cache.rs): in the build of a module, a file of another module by its
 /// [skeleton], so that what only changes a body there does not build this one again.
 pub fn text_hash(path: &Path, text: &str) -> String {
-    let theirs = crate::units::UNITS.lock().ok().and_then(|u| u.as_ref().map(|u| !u.own.contains(path))).unwrap_or(false);
+    let theirs = crate::units::current().is_some_and(|u| !u.own.contains(path));
     let bytes = if theirs { format!("skeleton\n{}", crate::units::skeleton(text)) } else { text.to_string() };
     hex(&sha256(bytes.as_bytes()))
 }
 
 /// The hash of a file's bytes; None where it cannot be read.
 pub fn file_hash(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|b| hash_hex(&b))
+    crate::vfs::read(path).ok().map(|b| hash_hex(&b))
 }
 
 /// [path] from the folder [base], `/` between the parts: `../std/list.wts`. The whole path where the two have nothing in common
@@ -102,13 +103,12 @@ pub fn relative(base: &Path, path: &Path) -> String {
     way.to_string_lossy().replace('\\', "/")
 }
 
-fn from_environment(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
-}
-
 /// The folder of the cache for builds whose first file is in [base]; None: it is off.
 pub fn folder(base: &Path) -> Option<PathBuf> {
-    match from_environment("WTSC_CACHE").as_deref() {
+    if crate::setting::of(|s| s.embedded) {
+        return crate::setting::of(|s| s.cache.clone());
+    }
+    match environment("WTSC_CACHE").as_deref() {
         Some("off" | "0" | "false" | "no") => None,
         Some(other) => Some(std::path::absolute(other).unwrap_or_else(|_| other.into())),
         None => Some(base.join(FOLDER)),
@@ -116,7 +116,7 @@ pub fn folder(base: &Path) -> Option<PathBuf> {
 }
 
 fn logs() -> bool {
-    from_environment("WTSC_CACHE_LOG").is_some()
+    environment("WTSC_CACHE_LOG").is_some()
 }
 
 pub(crate) fn log(what: impl AsRef<str>) {
@@ -127,7 +127,10 @@ pub(crate) fn log(what: impl AsRef<str>) {
 
 /// How much the cache may hold: WTSC_CACHE_SIZE, bytes or with K, M, G after them.
 pub(crate) fn most() -> u64 {
-    let said = from_environment("WTSC_CACHE_SIZE").and_then(|text| {
+    if let Some(size) = crate::setting::of(|s| s.cache_size) {
+        return size;
+    }
+    let said = environment("WTSC_CACHE_SIZE").and_then(|text| {
         let text = text.trim().to_ascii_uppercase();
         let (number, times) = match text.chars().last()? {
             'K' => (&text[..text.len() - 1], 1u64 << 10),
@@ -157,7 +160,7 @@ fn parts(made: &Made) -> [&str; 4] {
 impl Build {
     /// [said]: all that the build is made of other than the texts of its files, one thing a line, with each path from [base].
     pub fn new(base: &Path, said: &[String]) -> Option<Build> {
-        if !crate::files::UNSAVED.lock().map(|u| u.is_empty()).unwrap_or(false) || from_environment("WTSC_NULL_COUNTS").is_some() {
+        if !crate::setting::of(|s| s.unsaved.is_empty()) || environment("WTSC_NULL_COUNTS").is_some() {
             return None;
         }
         let root = folder(base)?.join(FORM);
@@ -200,7 +203,7 @@ impl Build {
         for one in listed {
             let path = one["path"].as_str()?;
             let file = crate::files::normal(&self.base.join(path));
-            let Some(now) = std::fs::read_to_string(&file).ok().map(|text| text_hash(&file, &text)) else {
+            let Some(now) = crate::vfs::read_to_string(&file).ok().map(|text| text_hash(&file, &text)) else {
                 log(format!("built anew: {path} is not there"));
                 return None;
             };
@@ -240,16 +243,13 @@ impl Build {
 
     /// From here on, each file that is read is noted with its text.
     pub fn watch(&self) {
-        crate::files::READ.lock().expect("one thread").clear();
-        crate::files::RECORD.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::files::record();
     }
 
     /// Keeps what was made, by the files that the build read. [same]: what the build was made of other than the files is as it was
     /// when it began. Nothing that goes wrong here makes the build fail: it is only not kept.
     pub fn keep(&self, made: &Made, same: bool) {
-        crate::files::RECORD.store(false, std::sync::atomic::Ordering::Relaxed);
-        let read = std::mem::take(&mut *crate::files::READ.lock().expect("one thread"));
-        let graph = std::mem::take(&mut *crate::files::GRAPH.lock().expect("one thread"));
+        let crate::files::Record { read, graph } = crate::files::recorded();
         if !same {
             return log("not kept: a binary that it reads changed while it was built");
         }
@@ -359,8 +359,13 @@ pub(crate) fn trim(root: &Path, most: u64, newest: &Path) {
 pub fn clean(folder_given: Option<&str>) -> Res<String> {
     let base = std::path::absolute(folder_given.unwrap_or(".")).map_err(|e| e.to_string())?;
     let Some(root) = folder(&base) else { return Ok("the cache is off (WTSC_CACHE=off): nothing to take away".into()) };
+    clean_in(&root)
+}
+
+/// The builds kept in [root] (a `.wts-cache/`) taken away, and what is said of it.
+pub fn clean_in(root: &Path) -> Res<String> {
     // a folder of its own is taken away; one that WTSC_CACHE says may hold other things: only what is ours
-    let gone = if root.file_name().is_some_and(|n| n == FOLDER) { root.clone() } else { root.join(FORM) };
+    let gone = if root.file_name().is_some_and(|n| n == FOLDER) { root.to_path_buf() } else { root.join(FORM) };
     if !gone.exists() {
         return Ok(format!("{}: no cache", gone.display()));
     }

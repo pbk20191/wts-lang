@@ -55,7 +55,7 @@ impl<'a> Compiler<'a> {
         lines.extend(self.module_meta());
         let (come, go): (Vec<_>, Vec<_>) = lines.into_iter().partition(|l| l.0);
         let list = |lines: Vec<(bool, String)>| if lines.is_empty() { "[]".to_string() } else { format!("[\n    {}\n  ]", lines.into_iter().map(|l| l.1).collect::<Vec<_>>().join(",\n    ")) };
-        let features: Vec<_> = crate::features::named().iter().map(|f| quoted(f)).collect();
+        let features: Vec<_> = crate::features::named().into_iter().map(quoted).collect();
         Ok(format!(
             "{{\n  \"version\": {VERSION},\n  \"features\": [{}],\n  \"strings\": {},\n  \"imports\": {},\n  \"exports\": {}\n}}\n",
             features.join(", "),

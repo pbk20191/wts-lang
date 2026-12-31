@@ -6,7 +6,7 @@ use oxc_span::Span;
 
 /// `../other/a.ts`: the way from the working folder.
 pub fn from_here(file: &Path) -> String {
-    let here = std::env::current_dir().unwrap_or_default();
+    let here = crate::setting::folder().unwrap_or_default();
     let common = here.components().zip(file.components()).take_while(|(a, b)| a == b).count();
     let way: PathBuf = if common == 0 { file.to_path_buf() } else { here.components().skip(common).map(|_| Component::ParentDir).chain(file.components().skip(common)).collect() };
     way.to_string_lossy().replace('\\', "/")

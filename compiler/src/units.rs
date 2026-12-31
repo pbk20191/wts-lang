@@ -16,6 +16,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use oxc_span::Span;
 
@@ -41,10 +42,8 @@ pub struct Units {
 }
 
 /// The units of the build of the module that is being built; None: a build of one module, as always.
-pub static UNITS: std::sync::Mutex<Option<Units>> = std::sync::Mutex::new(None);
-
-pub fn current() -> Option<Rc<Units>> {
-    UNITS.lock().ok().and_then(|u| u.clone()).map(Rc::new)
+pub fn current() -> Option<Arc<Units>> {
+    crate::setting::of(|s| s.units.clone())
 }
 
 /// The place of [path] under [root], with `/`; the whole path where it is not under it.

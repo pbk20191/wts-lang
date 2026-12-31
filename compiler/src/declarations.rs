@@ -109,7 +109,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn check_exports(&self) -> Res<()> {
-        if self.needs_base.is_some() || crate::groups::COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.needs_base.is_some() || crate::groups::collects() {
             return Ok(());
         }
         let mut seen = HashMap::default();
@@ -557,7 +557,7 @@ impl<'a> Compiler<'a> {
                     let done = self.needs_base(class, span, format!("{}.{name} is open", self.classes[class].me.name));
                     self.declared(done, &[name], span)?;
                 }
-                if !self.is_open(class) && self.needs_base.is_none() && !crate::groups::COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+                if !self.is_open(class) && self.needs_base.is_none() && !crate::groups::collects() {
                     let mine = &self.classes[class].me.name;
                     let refused = self.fail(span, format!("{mine}.{name} is open and {mine} is not: write @open class {mine}, or take the mark away"));
                     self.declared(refused, &[name], span)?;

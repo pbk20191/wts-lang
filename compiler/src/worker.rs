@@ -21,15 +21,15 @@ pub struct Build {
 }
 
 /// The files given, from the root. That each is there is said here: TypeScript would say it in more words.
-pub fn sources(files: &[String]) -> Result<Vec<PathBuf>, String> {
+pub fn sources(files: &[impl AsRef<Path>]) -> Result<Vec<PathBuf>, String> {
     let told = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-    files.iter().map(Path::new).map(|f| vfs::check(f).map_err(|e| told(f, e)).and_then(|()| vfs::absolute(f).map_err(|e| told(f, e)))).collect()
+    files.iter().map(AsRef::as_ref).map(|f| vfs::check(f).map_err(|e| told(f, e)).and_then(|()| vfs::absolute(f).map_err(|e| told(f, e)))).collect()
 }
 
 /// The answer to [asked].
 pub fn answer(build: &Build, asked: &Value) -> Value {
     let paths = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect() };
-    *files::UNSAVED.lock().expect("one thread") = asked["unsaved"]
+    let unsaved = asked["unsaved"]
         .as_array()
         .into_iter()
         .flatten()
@@ -38,9 +38,12 @@ pub fn answer(build: &Build, asked: &Value) -> Value {
         .map(|pair| (files::normal(&vfs::absolute(Path::new(&pair[0])).unwrap_or_else(|_| pair[0].clone().into())), pair[1].clone().into()))
         .collect();
     features::forget_asked();
-    if let Some(folder) = asked["folder"].as_str().filter(|_| vfs::DISK) {
-        let _ = std::env::set_current_dir(folder);
-    }
+    let folder = asked["folder"].as_str().filter(|_| vfs::DISK).map(PathBuf::from);
+    crate::setting::change(|s| {
+        s.unsaved = unsaved;
+        // not the working folder of the process, which others may be in
+        s.folder = folder.or(s.folder.take());
+    });
     let (hinted, every) = (paths(&asked["hints"]).iter().map(PathBuf::from).collect::<Vec<_>>(), asked["every"].as_bool().unwrap_or(false));
     if !asked["check"].as_bool().unwrap_or(false) {
         return json!({ "error": null, "hints": hints::of(&hinted, &build.modules, every) });

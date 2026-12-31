@@ -2,8 +2,6 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::Relaxed;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Function, MethodDefinition, Program, TSIndexSignature};
@@ -364,7 +362,7 @@ pub struct Compiler<'a> {
     /// Tables, tags, memories of our own, globals of the border, several results (module.rs).
     pub module: crate::module::Module<'a>,
     /// A build by modules: what is this module's and what is another's (units.rs).
-    pub units: Option<Rc<crate::units::Units>>,
+    pub units: Option<std::sync::Arc<crate::units::Units>>,
     /// The function that is written next is another module's: imported from that module, by that name.
     pub importing: Option<(String, String, bool)>,
     /// A build by modules: the interfaces whose tables are looked for among a class's (units.rs).
@@ -397,8 +395,11 @@ pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool
     let (loaded, texts) = crate::files::taking(|| Loaded::new(&allocator, entries, modules));
     let loaded = loaded?;
     let generics = std::cell::Cell::new(true);
-    let told_all = TELL_ALL.swap(true, Relaxed);
+    let told_all = tells_all();
+    crate::setting::change(|s| s.tell_all = true);
     let mut build = || {
+        #[cfg(test)]
+        crate::setting::fault_at("build");
         with_loaded(&loaded, modules, export_all, |compiler| {
             compiler.places = places;
             before(compiler);
@@ -423,6 +424,16 @@ pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool
         Some(threads) => {
             let apart = Apart::new(entries, modules, export_all, texts);
             std::thread::scope(|scope| {
+                // where this thread stops at a fault, the others do too: the scope waits for them
+                struct Stop<'s, 'e>(&'s Apart<'e>);
+                impl Drop for Stop<'_, '_> {
+                    fn drop(&mut self) {
+                        if std::thread::panicking() {
+                            self.0.stop(None);
+                        }
+                    }
+                }
+                let _stop = Stop(&apart);
                 apart.start(scope, threads - 1);
                 let made = build();
                 if let Err(e) = &made {
@@ -432,19 +443,22 @@ pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool
                 apart.start(scope, threads - 1);
                 // this thread takes its part of what is left
                 apart.work();
+                apart.go_on_with_fault();
                 apart.tell(&mut told);
                 made
             })
         }
     };
-    TELL_ALL.store(told_all, Relaxed);
+    crate::setting::change(|s| s.tell_all = told_all);
     told.result()?;
     made
 }
 
 /// A build (wtsc build, wtsc lsp-worker): a function that fails is read again for all that is wrong in it (Compiler::unit). The tools
 /// that read a source for something else (wtsc nulls, closures, vobject ..) read it as before.
-pub static TELL_ALL: AtomicBool = AtomicBool::new(false);
+fn tells_all() -> bool {
+    crate::setting::of(|s| s.tell_all)
+}
 
 thread_local! {
     /// The readings of [check_unbuilt] that make a copy of each generic for its check (generics.rs, check_copies).
@@ -531,12 +545,17 @@ fn unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, job: &Unbui
 /// The reading [job] of [check_unbuilt], with the files parsed anew (from the texts given to this thread), and what it asked about.
 fn apart(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, job: &Unbuilt) -> (Res<()>, Vec<String>) {
     crate::features::forget_asked();
+    #[cfg(test)]
+    crate::setting::fault_at("reading");
     let allocator = Allocator::default();
     let done = Loaded::new(&allocator, entries, modules).and_then(|loaded| unbuilt(&loaded, modules, export_all, job));
     let asked = crate::features::all_asked();
     crate::features::forget_asked();
     (done, asked)
 }
+
+/// The stack of a thread that builds: as deep as the main thread may go (8 MiB on Linux; Windows gives it 1), and more.
+pub const STACK: usize = 16 << 20;
 
 /// How many threads the readings of [check_unbuilt] may take, side by side; None: one, this one (one core, or a Wasm module, which
 /// has no threads, or WTSC_THREADS=1).
@@ -545,7 +564,8 @@ fn side_by_side() -> Option<usize> {
         return None;
     }
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let threads = std::env::var("WTSC_THREADS").ok().and_then(|t| t.parse::<usize>().ok()).filter(|&t| t > 0).unwrap_or(cores);
+    let said = crate::setting::of(|s| s.threads).or_else(|| crate::setting::environment("WTSC_THREADS").and_then(|t| t.parse::<usize>().ok()));
+    let threads = said.filter(|&t| t > 0).unwrap_or(cores);
     (threads > 1).then_some(threads)
 }
 
@@ -577,6 +597,9 @@ struct Jobs {
     made: std::collections::BTreeMap<Unbuilt, (Res<()>, Vec<String>)>,
     /// The build's own: whether it has a generic that is checked, and what it asked about.
     asked: Option<(bool, Vec<String>)>,
+    /// A thread stopped at a fault of the compiler: the others stop too, and the fault goes on in the thread of the build.
+    fault: Option<Box<dyn std::any::Any + Send>>,
+    stopped: bool,
 }
 
 impl Jobs {
@@ -612,9 +635,32 @@ impl<'e> Apart<'e> {
             more
         };
         for _ in 0..more {
-            // as deep as the main thread may go (8 MiB on Linux; Windows gives it 1). One that cannot be made leaves its jobs to the
-            // others, and to this thread
-            let _ = std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(scope, || self.work());
+            // one that cannot be made leaves its jobs to the others, and to this thread
+            let setting = crate::setting::now();
+            let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, || {
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::setting::within(setting, || self.work())));
+                if let Err(fault) = done {
+                    self.stop(Some(fault));
+                }
+            });
+        }
+    }
+
+    /// Nobody waits for anybody any more: a thread stopped at a fault, which would else leave the others waiting for it.
+    fn stop(&self, fault: Option<Box<dyn std::any::Any + Send>>) {
+        let mut jobs = self.lock();
+        jobs.stopped = true;
+        if jobs.fault.is_none() {
+            jobs.fault = fault;
+        }
+        self.changed.notify_all();
+    }
+
+    /// The fault that one of the threads stopped at goes on in this one.
+    fn go_on_with_fault(&self) {
+        let fault = self.lock().fault.take();
+        if let Some(fault) = fault {
+            std::panic::resume_unwind(fault);
         }
     }
 
@@ -639,6 +685,9 @@ impl<'e> Apart<'e> {
         crate::files::read_from(Some(self.texts.clone()));
         let mut jobs = self.lock();
         loop {
+            if jobs.stopped {
+                break;
+            }
             let Some(job) = jobs.waiting.pop() else {
                 if jobs.built && jobs.running == 0 {
                     break;
@@ -944,7 +993,7 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         sites: Vec::new(),
         throws: false,
         foreign,
-        needs_base: crate::vobject::COLLECT.load(std::sync::atomic::Ordering::Relaxed).then(Vec::new),
+        needs_base: crate::setting::of(|s| s.collect_vobject).then(Vec::new),
         guards: Vec::new(),
         segments: crate::segments::Segments::default(),
         nulls: crate::nulls::Nulls::default(),
@@ -1063,7 +1112,7 @@ impl<'a> Compiler<'a> {
         let (mark, guards, awaiting, missing) = (self.errors.len(), self.guards.clone(), self.awaiting.clone(), self.missing.len());
         let first = match read(self) {
             // a copy of a class that was missing: the files are read again with it, and what is wrong is found then
-            Err(first) if TELL_ALL.load(Relaxed) && self.hints.is_none() && !self.recovering && self.missing.len() == missing && !self.is_twin(&first) => first,
+            Err(first) if tells_all() && self.hints.is_none() && !self.recovering && self.missing.len() == missing && !self.is_twin(&first) => first,
             done => return self.keep(done),
         };
         // after a declaration that was refused, what reading again tells is all: what was met first may be that refusal again
@@ -1132,7 +1181,7 @@ impl<'a> Compiler<'a> {
     /// before (the files are read again with it, in the same order).
     pub fn declared(&mut self, done: Res<()>, names: &[&'a str], at: Span) -> Res<()> {
         let Err(message) = done else { return Ok(()) };
-        if !TELL_ALL.load(Relaxed) || (self.missing_cap.is_none() && !self.missing.is_empty()) {
+        if !tells_all() || (self.missing_cap.is_none() && !self.missing.is_empty()) {
             return Err(message);
         }
         self.missing_cap.get_or_insert(self.missing.len());

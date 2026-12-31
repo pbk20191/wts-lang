@@ -71,15 +71,14 @@ pub fn normal(path: &Path) -> PathBuf {
     out
 }
 
-/// Texts that an editor has and has not saved: `--unsaved <file> <where its text lies>`.
-pub static UNSAVED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
-
-/// Every file that a build read, and its text, in the order it was read: what its result is kept by (cache.rs). Only while
-/// [RECORD] is on.
-pub static READ: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
-/// What each file that the last reading read imports, the file itself first: the graph of the module (cache.rs).
-pub static GRAPH: std::sync::Mutex<Vec<(PathBuf, Vec<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
-pub static RECORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What a build read, for the cache to keep its result by (cache.rs).
+#[derive(Default)]
+pub struct Record {
+    /// Every file, and its text, in the order it was read.
+    pub read: Vec<(PathBuf, String)>,
+    /// What each file that the last reading read imports, the file itself first: the graph of the module.
+    pub graph: Vec<(PathBuf, Vec<PathBuf>)>,
+}
 
 /// The texts that a build read, by their paths: what the readings of the same build in other threads read in place of the disk
 /// (compiler.rs, check_unbuilt), so that each reads the very texts of the first. Of each thread.
@@ -88,6 +87,17 @@ pub type Texts = std::sync::Arc<HashMap<PathBuf, String>>;
 thread_local! {
     static GIVEN: std::cell::RefCell<Option<Texts>> = const { std::cell::RefCell::new(None) };
     static TAKEN: std::cell::RefCell<Option<HashMap<PathBuf, String>>> = const { std::cell::RefCell::new(None) };
+    static RECORD: std::cell::RefCell<Option<Record>> = const { std::cell::RefCell::new(None) };
+}
+
+/// From here on, what this thread reads is noted; what was noted before is forgotten.
+pub fn record() {
+    RECORD.set(Some(Record::default()));
+}
+
+/// What was noted since [record], and no more from here on.
+pub fn recorded() -> Record {
+    RECORD.take().unwrap_or_default()
 }
 
 /// The files of this thread are read from [texts]; None: from the disk again.
@@ -102,8 +112,11 @@ pub fn taking<T>(then: impl FnOnce() -> T) -> (T, Texts) {
     (done, std::sync::Arc::new(TAKEN.take().unwrap_or_default()))
 }
 
-fn recording() -> bool {
-    RECORD.load(std::sync::atomic::Ordering::Relaxed) && GIVEN.with_borrow(Option::is_none)
+/// Notes in the record of this thread, where there is one.
+fn note(what: impl FnOnce(&mut Record)) {
+    if GIVEN.with_borrow(Option::is_none) {
+        RECORD.with_borrow_mut(|r| r.as_mut().map(what));
+    }
 }
 
 /// The text of a source.
@@ -121,17 +134,15 @@ fn read_source(path: &Path) -> std::io::Result<String> {
 }
 
 fn read_disk(path: &Path) -> std::io::Result<String> {
-    let unsaved = UNSAVED.lock().ok().and_then(|all| all.iter().find(|(file, _)| file == path).map(|(_, text)| text.clone()));
+    let unsaved = crate::setting::of(|s| s.unsaved.iter().find(|(file, _)| file == path).map(|(_, text)| text.clone()));
     let text = crate::vfs::read_to_string(unsaved.as_deref().unwrap_or(path))?;
-    if recording() {
-        READ.lock().expect("one thread").push((path.to_path_buf(), text.clone()));
-    }
+    note(|r| r.read.push((path.to_path_buf(), text.clone())));
     Ok(text)
 }
 
 /// One and the same file, however it was written.
 fn identity(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+    if crate::vfs::disk() { std::fs::canonicalize(path).unwrap_or_else(|_| path.into()) } else { path.into() }
 }
 
 /// `lib` is a file; `lib/` is a folder, of what is written after it.
@@ -307,9 +318,7 @@ pub fn load<'a>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleT
         let is_entry = files.len() < given;
         files.push(File { path, program: allocator.alloc(parsed.program), is_entry, tags, outside: outside_here, imports, handed: HashMap::default(), names: HashMap::default() });
     }
-    if recording() {
-        *GRAPH.lock().expect("one thread") = graph(&files);
-    }
+    note(|r| r.graph = graph(&files));
     Ok((Source::new(places, allocator.alloc_str(&text)), files))
 }
 

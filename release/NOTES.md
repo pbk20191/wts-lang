@@ -16,6 +16,7 @@ compiler `wtsc`. The language, the options and what the compiler writes may chan
 | A page, a web worker or Node | `wtsc-…-browser.zip`: the compiler and the language server as a Wasm module |
 
 - **In it:** the compiler with its language server, the standard library, a first program and the docs.
+- **In a program of your own, in Rust:** the compiler and the language server are a library too, from the source: [docs/library.md](https://github.com/pbk20191/wts-lang/blob/main/docs/library.md).
 - **Not in it:** Binaryen.
 - **Not signed:** on macOS, `xattr -dr com.apple.quarantine .` in the unpacked folder; on Windows, SmartScreen may ask.
 - **Known limits:** [README, State](https://github.com/pbk20191/wts-lang#state) and section 24 of `docs/language.md`.
