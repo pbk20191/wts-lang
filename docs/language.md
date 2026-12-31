@@ -640,6 +640,33 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   for none): of the 336 runs of `npm test`, a second `npm test` makes 38 again, those of `-g`, whose text names the folder of that run, and those of `link-rust`.
   `node test/tools/determinism.mjs` builds each example and fixture and a program of 40 files twice, and makes each to a binary twice in both presets
   (once on all cores, once on one), without the cache and through it, and holds them all against each other byte for byte; the CI runs it.
+- **A build by modules** (`wtsc build --modules main.wts -o out/`). Each folder of the program is a module of its own: it is translated by
+  itself, kept in the cache by itself, and imports what it uses of the others. Folders that import each other, around, are one module; the
+  standard library is one too. `-o out/` (a folder) writes each module as a binary and `modules.json`, the order to load them in: each is
+  instantiated with the exports of those before it under their names (`wts:lib`); what the program exports are the exports whose names have
+  no `#`. `-o a.wasm` (or `a.wat`) joins them with Binaryen's `wasm-merge` (env `WASM_MERGE`; `wasm-as` and `wasm-dis` beside it) into one
+  module, which answers as the program built whole does. That is for the time of writing it: what is shipped is built whole, as before, and is
+  the same to the byte.
+
+  A function, a method, a constructor, a table of methods or a variable of another module's file is imported from that module, by a name that
+  both builds give it alike: the file under the folder of the program, `#`, the name in the source (`lib/list.wts#List.push`). A copy of a
+  generic is written by each module that uses it. A module of another file reads that file as any build does, for its types; for the cache it
+  counts only what it uses there: the file without the bodies of the functions and methods that are no generic and say what they give. So a
+  change inside such a body builds that module again and no other; a change of what another module sees of it (a signature, a field, a
+  constructor, a generic, a constant) builds those that import it too. What one module throws another catches (the tag is in a module of
+  what all share, `wts:rt`); an open method is called through the table, as an object may come from another module.
+
+  | 37,352 lines in 11 folders (cloud, 4 cores, median of 5) | Time |
+  |---|---|
+  | built whole, without the cache | 0.16 s |
+  | built whole, one body changed | 0.18 s |
+  | by modules to a folder, one body changed | 0.08 s |
+  | by modules to a folder, nothing changed | 0.08 s |
+  | by modules joined, one body changed | 0.24 s (wasm-merge alone: 0.12 s) |
+  | by modules to a folder, a signature changed | 0.24 s: the module and those that import it |
+
+  Not yet: an interface of one module that a class of another implements or that another calls through (refused where it is written: an
+  interface is of one module), `typeId<C>()` of a class, `--export-all`.
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.
 
   ```json
@@ -722,7 +749,7 @@ the source map and the stack of an error that comes from the small module fit bo
   `@distinct` and `Closure<..>` are written and not found. A new rule of the language has to keep to it.
 - The optimiser may take traps away where it is told `--traps-never-happen`.
 - `bind-rust` and `link-rust` are tied to one version of rustc and are the least settled part.
-- An interface is of one module. A table of objects is not shared between modules.
+- An interface is of one module, also in a build by modules (section 22). A table of objects is not shared between modules.
 - The tests pass in Node 26 and Chrome 159 (V8) and in Firefox 162 (SpiderMonkey) on Windows, and in Node 26 and Safari 27.4 (JavaScriptCore) on macOS 27.4, 2026-12-31; those of the editor's server and of the debugger are for Node alone.
   `node test/tools/browser.mjs <chrome | firefox | safari>` runs them in a browser.
 - In Bun 1.5.0 (JavaScriptCore) they pass too, those of `memory64` with `BUN_JSC_useWasmMemory64=1`: it is off there. The stack of a trap has no places in the module, so a source

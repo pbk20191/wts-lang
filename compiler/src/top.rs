@@ -39,13 +39,14 @@ impl<'a> Compiler<'a> {
     pub fn full_globals(&mut self, out: &mut Vec<String>) -> Res<()> {
         let mut refused = false;
         for g in self.globals.clone() {
-            if !self.starts_full(&g) || self.foreign.globals.contains_key(&g.name) {
+            if !self.starts_full(&g) || self.foreign.globals.contains_key(&g.name) || self.imported_from(g.span, &g.name).is_some() {
                 continue;
             }
             let (init, missing) = (g.init.expect("starts full"), self.missing.len());
+            let export = self.export_to_others(g.span, &g.name).map_or(String::new(), |k| format!(" (export \"{k}\")"));
             let line = self.at_the_top(init, &g.ty, &HashMap::default()).map(|v| {
                 let ty = self.types.wasm(&g.ty);
-                if g.constant { format!("(global ${} {ty} {})", g.name, v.0) } else { format!("(global ${} (mut {ty}) {})", g.name, v.0) }
+                if g.constant { format!("(global ${}{export} {ty} {})", g.name, v.0) } else { format!("(global ${}{export} (mut {ty}) {})", g.name, v.0) }
             });
             if line.is_err() && self.missing.len() > missing {
                 // a copy of a class that was missing: the files are read again with it (compiler.rs, with_loaded), and in the same order

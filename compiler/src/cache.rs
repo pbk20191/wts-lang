@@ -81,6 +81,14 @@ fn hash_hex(bytes: &[u8]) -> String {
     hex(&sha256(bytes))
 }
 
+/// The hash by which the cache knows a file's text (cache.rs): in the build of a module, a file of another module by its
+/// [skeleton], so that what only changes a body there does not build this one again.
+pub fn text_hash(path: &Path, text: &str) -> String {
+    let theirs = crate::units::UNITS.lock().ok().and_then(|u| u.as_ref().map(|u| !u.own.contains(path))).unwrap_or(false);
+    let bytes = if theirs { format!("skeleton\n{}", crate::units::skeleton(text)) } else { text.to_string() };
+    hex(&sha256(bytes.as_bytes()))
+}
+
 /// The hash of a file's bytes; None where it cannot be read.
 pub fn file_hash(path: &Path) -> Option<String> {
     std::fs::read(path).ok().map(|b| hash_hex(&b))
@@ -191,7 +199,8 @@ impl Build {
         let mut changed = None;
         for one in listed {
             let path = one["path"].as_str()?;
-            let Some(now) = file_hash(&crate::files::normal(&self.base.join(path))) else {
+            let file = crate::files::normal(&self.base.join(path));
+            let Some(now) = std::fs::read_to_string(&file).ok().map(|text| text_hash(&file, &text)) else {
                 log(format!("built anew: {path} is not there"));
                 return None;
             };
@@ -251,7 +260,7 @@ impl Build {
                 Some(before) if *before != text => return log(format!("not kept: {} changed while it was built", path.display())),
                 Some(_) => {}
                 None => {
-                    files.push((relative(&self.base, &path), hash_hex(text.as_bytes())));
+                    files.push((relative(&self.base, &path), text_hash(&path, &text)));
                     texts.insert(path, text);
                 }
             }

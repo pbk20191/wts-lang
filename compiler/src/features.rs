@@ -593,6 +593,10 @@ impl<'a> Compiler<'a> {
                 Type::V128 => 9,
                 Type::I31 => 10,
                 Type::Exn => 11,
+                // the number is the place of the class in this module: in a build by modules each module would number them its own way
+                Type::Ref(_) | Type::Interface(_) | Type::View(_) if self.units.is_some() => {
+                    return self.fail(c.span, "typeId<C>() of a class is not in a build by modules (yet): each module numbers its classes");
+                }
                 Type::Ref(class) | Type::Interface(class) | Type::View(class) => (TYPES.len() + class.id) as i32,
                 _ => {
                     let shown = self.types.show(&ty);

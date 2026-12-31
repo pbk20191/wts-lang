@@ -108,7 +108,8 @@ impl<'a> Compiler<'a> {
             }
         }
         for class in 0..self.classes.len() {
-            self.classes[class].shared = from.any || done.contains(&class);
+            // a build by modules: an object of any class may come from another module of the program (units.rs)
+            self.classes[class].shared = self.units.is_some() || from.any || done.contains(&class);
         }
         Ok(())
     }
