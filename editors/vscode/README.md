@@ -1,7 +1,7 @@
 # WebAssembly TypeScript for VS Code
 
 Registers `.wts`, colours it with the TypeScript grammar that VS Code has built in (`source.ts`, included by `syntaxes/wts.tmLanguage.json`), and
-starts `wtsc lsp`: what the compiler refuses is shown as one types, and with `wts.tsc` what TypeScript says when a file is opened or saved. Hover, go to
+starts `wtsc lsp`: what the compiler refuses is shown as one types. Hover, go to
 definition, references (in the open files and what they import), completion, the outline of a file.
 
 No `npm install`: `extension.js` speaks the few messages of the server itself, so `vscode-languageclient` is not needed.

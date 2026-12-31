@@ -1,11 +1,11 @@
 // The compiler of WebAssembly TypeScript (../compiler, ../docs/language.md): classes, numbers, closures, generics, arrays, interfaces, files,
-// memory. What each thing of a source becomes, what is refused and where, and that it runs. GC_NOCHECK=1: without TypeScript's own check.
+// memory. What each thing of a source becomes, what is refused and where, and that it runs.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { SourceMap } from 'node:module';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { BIN, CHECKED, CLOSED, G, FIXTURES, OUT, build, buildFiles, opt, refuses, lang, outside, watOf, STD, SUBSET_EXT } from './helpers.mjs';
+import { BIN, CLOSED, G, FIXTURES, OUT, build, buildFiles, opt, refuses, lang, outside, watOf, STD, SUBSET_EXT } from './helpers.mjs';
 
 const UI = readFileSync(resolve(FIXTURES, `ui${SUBSET_EXT}`), 'utf8');
 
@@ -76,8 +76,7 @@ lang('what is outside the subset is refused with its line; what TypeScript itsel
   const src = (body) => `@open class A extends VObject { v: i32 = 0; next: A | null = null; }\n${body}\n`;
   refuses('r1', src('function f(x: number): void {}'), /r1\.\w+:2:\d+: `number` is not in the subset: i32 or f64/);
   refuses('r2', src('function f(a: i32, b: f64): f64 { return a + b; }'), /r2\.\w+:2:\d+: i32 \+ f64: both sides are i32 or both f64/);
-  // without the check: TypeScript's null flow analysis is not in wtsc
-  if (CHECKED) refuses('r3', src('function f(a: A): i32 { return a.next.v; }'), /is possibly 'null'/);
+  refuses('r3', src('function f(a: A): i32 { return a.next.v; }'), /r3\.\w+:2:\d+: a\.next may be null/);
   refuses('r12', src('function f(a: i64, b: i32): i64 { return a + b; }'), /i64 \+ i32/);
   refuses('r13', src('function f(a: externref, b: externref): bool { return a === b; }'), /compared with null only/);
   refuses('r5', src('function f(a: A): void { if (a.next) {} }'), /a condition is a bool/);
@@ -85,7 +84,7 @@ lang('what is outside the subset is refused with its line; what TypeScript itsel
   refuses('r14', src('function f(a: f64[]): f64 { return a[0.5]; }'), /0.5 is no i32/);
   refuses('r15', src('function f(a: f64[]): void { a.push(1.0); }'), /no method of that name/);
   refuses('r7', src('function f(a: any): void {}'), /the type any is not in the subset/);
-  refuses('r8', src('function f(a: A): i32 { return a.nope; }'), !CHECKED ? /r8\.\w+:2:\d+: a\.nope: no field of that name/ : /does not exist on type 'A'/);
+  refuses('r8', src('function f(a: A): i32 { return a.nope; }'), /r8\.\w+:2:\d+: a\.nope: no field of that name/);
   refuses('r9', src('function f(): void { let s = /x/; }'), /not in the subset/);
   refuses('r10', src('abstract class B { abstract n: i32; }'), /abstract get n\(\): i32/);
 });
@@ -216,21 +215,20 @@ lang('a number that does not fit an i32 is an i64 where one is expected or made,
   assert.equal(build('radix', 'const A = 0b1010;\nexport function f(): i32 { return A + 0o17 + 0B1 + 0xff + 1_000; }\nexport function g(): f64 { const x: f64 = 0b11; return x + 0.5; }\nexport function h(): i32 { return 0b11111111111111111111111111111111; }').f(), 10 + 15 + 1 + 255 + 1000);
   refuses('w6', 'export function f(): i32 { return 0b111111111111111111111111111111111; }', /is no i32/);
   refuses('w7', 'class A { #x: i32 = 0; }', /#x: .*Write private x/);
-  refuses('w8', 'function* g(): i32 { yield 1; }', CHECKED ? /./ : /function\* and yield/);
+  refuses('w8', 'function* g(): i32 { yield 1; }', /function\* and yield/);
 });
 
-lang('a number that may be null is refused where one is needed, also without tsc', () => {
+lang('a number that may be null is refused where one is needed', () => {
   const g = build('null_side', `
     function f(a: i32): i32 { return a; }
     export function named(c: bool, x: i32 | null): i32 { return x !== null ? f(c ? x : 7) : -1; }
     export function other(c: bool, x: i32 | null): i32 { return f(x ?? (c ? 1 : 2)); }`);
   assert.deepEqual([g.named(1, 0x100000005n), g.named(0, 0x100000005n), g.named(1, 0n), g.other(1, 0n), g.other(0, 0x100000009n)], [5, 7, -1, 1, 9]);
   const f = 'function f(a: i32): i32 { return a; } function g(): i32 | null { return null; } ';
-  // wtsc alone: TypeScript would say it first
   const alone = (name, source, re) => {
     const at = resolve(OUT, `${name}${SUBSET_EXT}`);
     writeFileSync(at, source);
-    const r = spawnSync(BIN, ['build', at, '-o', resolve(OUT, `${name}.wat`)], { encoding: 'utf8', env: { ...process.env, WTSC_CHECK: '' } });
+    const r = spawnSync(BIN, ['build', at, '-o', resolve(OUT, `${name}.wat`)], { encoding: 'utf8' });
     assert.notEqual(r.status, 0, name);
     assert.match(r.stderr, re);
   };
@@ -256,8 +254,8 @@ lang('a function of never ends where it is called: it stands for any value, and 
 lang('an array type is of one element type, also where two are kept alike', () => {
   refuses('e1', 'export function f(a: u8[]): i8[] { return a; }', /e1\.\w+:1:\d+: u8\[\] returned where i8\[\] is needed/);
   refuses('e2', 'export function f(a: u16[]): void { const b: i16[] = a; }', /u16\[\] given where i16\[\] is needed/);
-  refuses('e3', 'function g(a: i32[]): void {}\nexport function f(a: bool[]): void { g(a); }', CHECKED ? /'boolean\[\]' is not assignable to parameter of type 'number\[\]'/ : /bool\[\] given where i32\[\] is needed/);
-  refuses('e4', 'export function f(a: bool[]): i32[] { return a; }', CHECKED ? /'boolean\[\]' is not assignable to type 'number\[\]'/ : /bool\[\] returned where i32\[\] is needed/);
+  refuses('e3', 'function g(a: i32[]): void {}\nexport function f(a: bool[]): void { g(a); }', /bool\[\] given where i32\[\] is needed/);
+  refuses('e4', 'export function f(a: bool[]): i32[] { return a; }', /bool\[\] returned where i32\[\] is needed/);
   refuses('e5', 'export function f(a: u8[][]): i8[][] { return a; }', /u8\[\]\[\] returned where i8\[\]\[\] is needed/);
   const g = build('same', 'export function f(v: i32): i32 { const a: u8[] = new Array<u8>(1); const b = a; b[0] = v; return a[0]; }');
   assert.equal(g.f(200), 200);
@@ -294,10 +292,10 @@ lang('what readonly cannot be is refused', () => {
   refuses('ro2', '@open class A extends VObject { readonly v: i32; n: i32 = 0; constructor() { super(); this.n = 1; this.v = this.n; } }', /ro2\.\w+:1:\d+: this is used before all readonly fields are set/);
   refuses('ro3', cls('super(); this.v = f();'), /a call, or what may change, is taken into a const before super\(\)/);
   refuses('ro4', cls('super(); this.m = k; this.v = k;'), /this\.m is set after the readonly fields/);
-  refuses('ro5', cls('super(); if (k > 0) this.v = 1; else this.v = 2;'), CHECKED ? /./ : /v is readonly/);
-  refuses('ro6', cls('super(); this.v = k;', 'set(): void { this.v = 2; }'), CHECKED ? /read-only property/ : /v is readonly: it is set in the constructor of A/);
-  refuses('ro7', '@open class A extends VObject { readonly v: i32; }', CHECKED ? /no initializer/ : /v is readonly and has no value/);
-  refuses('ro8', '@open class A extends VObject { readonly v: i32; constructor(k: i32) { super(); if (k > 0) { return; } this.v = k; } }', CHECKED ? /./ : /does not return before the readonly fields are set/);
+  refuses('ro5', cls('super(); if (k > 0) this.v = 1; else this.v = 2;'), /v is readonly/);
+  refuses('ro6', cls('super(); this.v = k;', 'set(): void { this.v = 2; }'), /v is readonly: it is set in the constructor of A/);
+  refuses('ro7', '@open class A extends VObject { readonly v: i32; }', /v is readonly and has no value/);
+  refuses('ro8', '@open class A extends VObject { readonly v: i32; constructor(k: i32) { super(); if (k > 0) { return; } this.v = k; } }', /does not return before the readonly fields are set/);
 });
 
 lang('a variable that a closure takes and that changes is kept in a cell of both; another is copied', () => {
@@ -328,7 +326,7 @@ lang('a variable that a closure takes and that changes is kept in a cell of both
   assert.match(wat, /\(type \$cell\.\d+ \(struct \(field \$v \(mut i32\)\)\)\)/);
   assert.ok(!plain.includes('$cell.'), 'no cell for what does not change, nor for what no closure takes');
   refuses('cell1', 'export function f(n: i32): void { const all = new Array<() => i32>(n); for (let i = 0; i < n; i++) all[i] = () => i; }', /cell1\.\w+:1:\d+: i is counted by the loop and taken by a closure/);
-  refuses('cell2', 'export function f(): void { const k = 1; const g = (): void => { k = 2; }; g(); }', CHECKED ? /because it is a constant/ : /k is a const/);
+  refuses('cell2', 'export function f(): void { const k = 1; const g = (): void => { k = 2; }; g(); }', /k is a const/);
 });
 
 lang('interfaces: the value is the object, a call reads the table and the slot, and what needs no interface has none of it', () => {
@@ -376,7 +374,7 @@ lang('interfaces: the value is the object, a call reads the table and the slot, 
 
 lang('what is wrong with an interface is refused', () => {
   const s = 'interface Shape { area(): f64 }\n';
-  refuses('i1', `${s}@open class A extends VObject implements Shape { a: i32 = 0; }`, CHECKED ? /incorrectly implements/ : /i1\.\w+:2:\d+: A has no method area, which Shape asks for/);
+  refuses('i1', `${s}@open class A extends VObject implements Shape { a: i32 = 0; }`, /i1\.\w+:2:\d+: A has no method area, which Shape asks for/);
   refuses('i2', `${s}@open class A extends VObject { area(): f64 { return 1.0; } }\nexport function f(): Shape { return new A(); }`, /i2\.\w+:3:\d+: A returned where Shape is needed/);
   refuses('i3', `${s}@open class A extends VObject { area(): f64 { return 1.0; } }\nfunction g(s: Shape): void {}\nexport function f(): void { g(new A()); }`, /A given where Shape is needed: A does not say `implements Shape`/);
   refuses('i4', 'interface P { x: f64 }', /i4\.\w+:1:\d+: an interface has methods only/);
@@ -421,13 +419,13 @@ export class List<T> { items: (T | null)[]; constructor(n: i32) { this.items = n
 
 lang('what an import cannot be is refused, at its place in its file', () => {
   const bad = (name, main, other, re, entries) => assert.throws(() => buildFiles(name, { [`main${SUBSET_EXT}`]: main, [`other${SUBSET_EXT}`]: other }, { entries }), re);
-  bad('f1', "import { b } from './other';", 'export function a(): void {}\nfunction b(): void {}', CHECKED ? /'b' locally, but it is not exported/ : /main\.\w+:1:10: b is not exported by \.\/other/);
-  bad('f2', "import { a } from './none';", '', CHECKED ? /Cannot find module/ : /main\.\w+:1:19: .*none\.\w+/);
+  bad('f1', "import { b } from './other';", 'export function a(): void {}\nfunction b(): void {}', /main\.\w+:1:10: b is not exported by \.\/other/);
+  bad('f2', "import { a } from './none';", '', /main\.\w+:1:19: .*none\.\w+/);
   bad('f3', "import * as o from './other';", 'export function a(): void {}', /main\.\w+:1:8: an import names what it takes/);
   bad('f4', "import { a } from './other';\nexport function f(): void { a(); }", 'export function a(): void {\n  let x = /s/;\n}', /other\.\w+:2:11: .*RegularExpressionLiteral/);
-  bad('f5', "import { n } from './other';\nexport function f(): void { n = 1; }", 'export let n: i32 = 0;', CHECKED ? /it is an import/ : /n is imported: the file that has it assigns to it/);
+  bad('f5', "import { n } from './other';\nexport function f(): void { n = 1; }", 'export let n: i32 = 0;', /n is imported: the file that has it assigns to it/);
   bad('f6', 'export function a(): void {}', 'export function a(): void {}', /other\.\w+:1:\d+: the module has an export a already: .*main\.\w+:1/, [`main${SUBSET_EXT}`, `other${SUBSET_EXT}`]);
-  bad('f7', "import { a } from 'other';", 'export function a(): void {}', CHECKED ? /Cannot find module/ : /by its path \(\.\/other\)/);
+  bad('f7', "import { a } from 'other';", 'export function a(): void {}', /by its path \(\.\/other\)/);
 });
 
 lang('functions and memories of other modules, by name; a load or a store is one instruction', () => {
@@ -624,14 +622,14 @@ lang('constants at the top and enums are folded at each use', () => {
   assert.deepEqual([g.half(), g.seed(), g.big(), g.sixth(), g.narrow(), g.isBad()], [16 + 0x140, 0x9E3779B1 | 0, 0x9E3779B1n * 2n, 1 / 6 + (1 / 6) * 3, Math.fround(0.1), 1]);
   assert.deepEqual([g.kind(16), g.kind(1), g.local(9), g.flag()], [49, 1 + 1700 - 1, 9, 1]);
   assert.equal(watOf('const').match(/\(global /g).length, 2, 'only the two variables');
-  refuses('c1', 'const A = B + 1;\nconst B = A;', CHECKED ? /./ : /is made of itself/);
+  refuses('c1', 'const A = B + 1;\nconst B = A;', /is made of itself/);
   refuses('c2', 'function f(): i32 { return 1; }\nconst A: i32 = f();', /c2\.\w+:2:\d+: a constant is made of numbers written out, other constants and operators/);
   refuses('c3', 'enum E { A = 0.5 }', /0.5 is no i32/);
   refuses('c4', 'enum E { A = "a" }', /a constant is made of/);
   refuses('c5', 'const A: f64 = 1;\nconst B: i32 = A;', /f64 given where i32 is needed/);
   refuses('c6', 'const A = 1 / 0;', /a constant is made of/);
-  refuses('c7', 'const A: i32 = 1;\nexport function f(): void { A = 2; }', CHECKED ? /./ : /A is a const/);
-  refuses('c8', 'enum E { A }\nexport function f(): i32 { return E.B; }', CHECKED ? /does not exist/ : /E has no member B/);
+  refuses('c7', 'const A: i32 = 1;\nexport function f(): void { A = 2; }', /A is a const/);
+  refuses('c8', 'enum E { A }\nexport function f(): i32 { return E.B; }', /E has no member B/);
 });
 
 lang('switch: a table when the cases lie close, else comparisons; cases run on into the next', () => {
@@ -661,7 +659,7 @@ lang('switch: a table when the cases lie close, else comparisons; cases run on i
   refuses('s2', 'export function f(x: i32, y: i32): void { switch (x) { case y: } }', /a constant is made of/);
   refuses('s3', 'export function f(x: i32): void { switch (x) { case 1: let a = 1; } }', /stands in braces/);
   refuses('s4', 'export function f(x: i32): void { switch (x) { case 1: break; case 1: } }', /the case 1 is there twice/);
-  refuses('s5', 'export function f(x: i32): void { switch (x) { case 1: continue; } }', CHECKED ? /./ : /break and continue are for/);
+  refuses('s5', 'export function f(x: i32): void { switch (x) { case 1: continue; } }', /break and continue are for/);
 });
 
 lang('memory.copy and memory.fill; an offset may be a constant', () => {

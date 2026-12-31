@@ -1,6 +1,6 @@
 #!/bin/bash
 # Everything that can be tried of wts on a Mac, and one report of it: bash test/tools/mac.sh [--setup] [--no-safari]
-#   --setup      fetches what is missing into this folder: Binaryen, TypeScript (npm install); and the Rust that link-rust asks for (rustup)
+#   --setup      fetches what is missing into this folder: Binaryen; and the Rust that link-rust asks for (rustup)
 #   --no-safari  leaves Safari out (else a window of it opens and is left open)
 # Without --setup nothing is fetched but the crates of the compiler, by cargo. The report is mac-report.txt, with the home folder written as ~.
 cd "$(dirname "$0")/../.." || exit 1
@@ -34,7 +34,6 @@ if [ -n "$SETUP" ]; then
     mkdir -p .toolchain
     step "Binaryen $BINARYEN" binaryen bash -c "set -o pipefail; curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-$CPU-macos.tar.gz | tar xz -C .toolchain" || tail_of binaryen
   fi
-  has npm && [ ! -d node_modules ] && { step "npm install" npm npm install --no-audit --no-fund || tail_of npm; }
   has rustup && { step "Rust $RUST with wasm32" rustup rustup toolchain install $RUST --profile minimal --target wasm32-unknown-unknown || tail_of rustup; }
 fi
 [ -d ".toolchain/binaryen-$BINARYEN/bin" ] && PATH="$PWD/.toolchain/binaryen-$BINARYEN/bin:$PATH"
@@ -46,7 +45,6 @@ has bun && say "bun: $(bun --version)" || say "bun: not here (left out)"
 # the compiler asks for Rust 1.100: the one that --setup fetched, whatever the default is
 CARGO=cargo
 if has rustup && rustup run $RUST cargo --version > /dev/null 2>&1; then CARGO="rustup run $RUST cargo"; say "Rust $RUST: here, the compiler is built with it"; else say "Rust $RUST: not here (the compiler is built with the default one, the tests of link-rust are left out)"; fi
-[ -x node_modules/.bin/tsc ] && say "TypeScript: $(node_modules/.bin/tsc --version 2>&1)" || say "TypeScript: not here (the tests go without its check)"
 if [ -n "$MISSING" ]; then
   say ""; say "Missing:$MISSING. Node 24 or later: https://nodejs.org. Rust: https://rustup.rs. The rest: bash test/tools/mac.sh --setup"
   exit 1
@@ -67,7 +65,7 @@ if has bun; then
   title "Bun (JavaScriptCore of its own version)"
   say "$(bun test/tools/browser/probe.mjs 2>&1)"
   TESTS=$(ls test/*.test.mjs | grep -v -e /lsp.test -e /debug.test | sed 's#^#./#')
-  step "the tests, memory64 turned on" bun env GC_NOCHECK=1 BUN_JSC_useWasmMemory64=1 bun test --timeout 40000 $TESTS || say "$(grep -E '^\(fail\)|rror:' "$LOGS/bun.log" | head -60)"
+  step "the tests, memory64 turned on" bun env BUN_JSC_useWasmMemory64=1 bun test --timeout 40000 $TESTS || say "$(grep -E '^\(fail\)|rror:' "$LOGS/bun.log" | head -60)"
   say "      $(grep -E '^ *[0-9]+ (pass|fail|skip)' "$LOGS/bun.log" | tr -s ' \n' ' ')"
 fi
 

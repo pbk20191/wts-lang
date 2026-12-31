@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { BIN, CHECKED, OUT, SUBSET_EXT, build, lang, refuses, watOf } from './helpers.mjs';
+import { BIN, OUT, SUBSET_EXT, build, lang, refuses, watOf } from './helpers.mjs';
 
 lang('a class that does not extend VObject is a struct of its fields: no table, methods by name, a subclass adds fields', () => {
   const g = build('vo-plain', `@open class A { x: i32 = 1; get(): i32 { return this.x; } }
@@ -31,12 +31,11 @@ lang('under VObject: $vt is the first field of $VObject; a method that nothing o
 });
 
 lang('what needs the table is refused on a plain class, and override is said where a base has the method, and only there', () => {
-  const tsc = (re) => (CHECKED ? /./ : re);
   refuses('vo1', '@open class A { m(): i32 { return 1; } }\nclass B extends A { override m(): i32 { return 2; } }', /B\.m overrides A\.m: that needs the table of methods\. Extend VObject to do it: class A extends VObject/);
   refuses('vo2', 'interface I { m(): i32 }\n@open class A implements I { m(): i32 { return 1; } }', /A implements I: .*class A extends VObject/);
-  refuses('vo3', '@open class A extends VObject { m(): i32 { return 1; } }\nclass B extends A { m(): i32 { return 2; } }', tsc(/B\.m is a method of a base too: it says override/));
-  refuses('vo4', '@open class A extends VObject { override m(): i32 { return 1; } }', tsc(/A\.m says override, and no base of A has a m/));
-  refuses('vo5', '@open class A extends VObject { x: i32; constructor() { this.x = 1; } }', tsc(/its constructor calls super\(\) first/));
+  refuses('vo3', '@open class A extends VObject { m(): i32 { return 1; } }\nclass B extends A { m(): i32 { return 2; } }', /B\.m is a method of a base too: it says override/);
+  refuses('vo4', '@open class A extends VObject { override m(): i32 { return 1; } }', /A\.m says override, and no base of A has a m/);
+  refuses('vo5', '@open class A extends VObject { x: i32; constructor() { this.x = 1; } }', /its constructor calls super\(\) first/);
 });
 
 lang('wtsc vobject --write: extends VObject, override and super() where they are missing, and nowhere else', () => {
@@ -86,13 +85,12 @@ lang('a method is a place of the table where it says @open, and only there', () 
   const wat = watOf('vo-open');
   assert.match(wat, /\(type \$A\.vt \(sub \$VObject\.vt \(struct \(field \$it \(ref null struct\)\) \(field \$a [^\n]*\(field \$get:c /);
   assert.match(wat, /\(call \$A\.b /);
-  const last = CHECKED ? /./ : undefined;
   refuses('vo-o1', '@open class A extends VObject { m(): i32 { return 1; } }\nclass B extends A { override m(): i32 { return 2; } }', /2:\d+: A\.m is not open: write @open m\(\.\.\) there/);
   refuses('vo-o2', 'class A extends VObject { @open m(): i32 { return 1; } }', /A\.m is open and A is not: write @open class A/);
   refuses('vo-o3', '@open class A { @open m(): i32 { return 1; } }', /A\.m is open: that needs the table of methods/);
   refuses('vo-o4', '@open class A extends VObject { @open m(): i32 { return 1; } }\n@open class B extends A { @open override m(): i32 { return 2; } }', /an override \(open already\)/);
-  refuses('vo-o5', '@open class A extends VObject { @open static m(): i32 { return 1; } }', last ?? /not for a static/);
-  refuses('vo-o6', '@open class A extends VObject { @open x: i32 = 1; }', last ?? /a field is not overridden/);
+  refuses('vo-o5', '@open class A extends VObject { @open static m(): i32 { return 1; } }', /not for a static/);
+  refuses('vo-o6', '@open class A extends VObject { @open x: i32 = 1; }', /a field is not overridden/);
   refuses('vo-o7', 'class P { }\ninterface I { m(): P | null }\n@open class A extends VObject { @open m(): P { return new P(); } }\nclass B extends A implements I { }', /A\.m is open and never gives null, I\.m may/);
 });
 

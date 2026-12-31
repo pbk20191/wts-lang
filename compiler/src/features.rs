@@ -246,24 +246,6 @@ pub fn binaryen() -> String {
     flags.join(" ")
 }
 
-/// For TypeScript: what `$define` has in this build. `$feature` is in gc.d.ts, the same for every build.
-pub fn define_declarations() -> String {
-    let fields: Vec<_> = build()
-        .defines
-        .iter()
-        .map(|(name, value)| {
-            let ty = match value {
-                Define::Bool(_) => "boolean",
-                Define::I32(_) => "i32",
-                Define::F64(_) => "f64",
-                Define::Text(_) => "string",
-            };
-            format!("readonly {name}: {ty};")
-        })
-        .collect();
-    format!("// Written by the compiler from --define: what $wts.define has in this build (gc.d.ts declares the interface, this adds to it).\ninterface WtsDefine {{ {} }}\n", fields.join(" "))
-}
-
 /// The things that are there with a feature only (`When<"f", T>`), by what they are.
 #[derive(Default)]
 pub struct Whens {

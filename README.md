@@ -1,6 +1,6 @@
 # WebAssembly TypeScript (wts)
 
-A language with the syntax of TypeScript and the machine of WebAssembly. A source is TypeScript that `tsc` checks; the compiler `wtsc`
+A language with the syntax of TypeScript and the machine of WebAssembly. A source is TypeScript; the compiler `wtsc` checks it and
 translates it to a Wasm GC module and adds nothing: no runtime, no collector of its own, no hidden boxes. The browser's collector has
 the objects, and every construct of the source is Wasm instructions that [docs/language.md](docs/language.md) names.
 
@@ -37,12 +37,12 @@ values, spread, a hidden conversion of a number. The list is in [docs/language.m
 ## Start
 
 Needed: Rust 1.100 or later (the compiler), Node 24 or later, and `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) 134, which makes the binary of the
-text (on the PATH, or env `WASM_OPT`). For the types TypeScript 7: `npm install` here.
+text (on the PATH, or env `WASM_OPT`). TypeScript is not needed: `wtsc` checks the sources itself.
 
 ```sh
 (cd compiler && cargo build --release)
 node examples/hello/run.mjs
-compiler/target/release/wtsc build main.wts --check=node_modules/.bin/tsc --features=exceptions,jsStringImports -o main.wat
+compiler/target/release/wtsc build main.wts --features=exceptions,jsStringImports -o main.wat
 npm test
 ```
 
@@ -61,7 +61,7 @@ as JSON beside the module (docs/language.md, section 22).
 
 | Folder | What |
 | --- | --- |
-| `compiler/` | `wtsc`, Rust (oxc parses): translate, check with TypeScript, list files, read the types of another `.wasm` (`bind`), link Rust kernels, `wtsc lsp` |
+| `compiler/` | `wtsc`, Rust (oxc parses): check and translate, list files, read the types of another `.wasm` (`bind`), link Rust kernels, `wtsc lsp` |
 | `compiler-wasm/` | the translation alone, itself a Wasm module |
 | `lang/*.d.ts` | what a source may name besides its own: `i32`, `load_f32`, `trap` .. Also inside the compiler |
 | `lang/std/` | `List`, `IntMap`, `StrMap`, `ObjMap`, `BitSet`, views of a memory: `import { List } from 'std/list'` |

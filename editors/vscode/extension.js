@@ -1,6 +1,6 @@
 // WebAssembly TypeScript in VS Code: starts `wtsc lsp` and shows what it says of each .wts file that is opened or saved.
 // Written by hand, with no package: the server answers few questions, so the client is the few messages below and not
-// vscode-languageclient. Settings: wts.wtsc (the compiler; default `wtsc` of the PATH), wts.tsc (TypeScript 7 for the check, optional),
+// vscode-languageclient. Settings: wts.wtsc (the compiler; default `wtsc` of the PATH),
 // wts.arguments (those of a build that the server passes on: ["--import", "lib/=src/lib"]; ${workspaceFolder} is filled in).
 const vscode = require('vscode');
 const { spawn } = require('node:child_process');
@@ -65,7 +65,6 @@ function start() {
   const settings = vscode.workspace.getConfiguration('wts');
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
   const fill = (text) => text.replaceAll('${workspaceFolder}', folder);
-  const tsc = fill(settings.get('tsc') ?? '');
   server = spawn(fill(settings.get('wtsc') || 'wtsc'), ['lsp'], { cwd: folder || undefined, stdio: ['pipe', 'pipe', 'pipe'] });
   server.on('error', (e) => { output.appendLine(`wtsc lsp did not start: ${e.message}. Set wts.wtsc to the compiler.`); server = undefined; });
   server.on('exit', (code) => { output.appendLine(`wtsc lsp stopped (${code})`); server = undefined; });
@@ -85,7 +84,7 @@ function start() {
   });
   send({ id: 0, method: 'initialize', params: {
     processId: process.pid, rootUri: folder ? vscode.Uri.file(folder).toString() : null, capabilities: {},
-    initializationOptions: { ...(tsc ? { tsc } : {}), arguments: (settings.get('arguments') ?? []).map(fill) },
+    initializationOptions: { arguments: (settings.get('arguments') ?? []).map(fill) },
   } });
 }
 

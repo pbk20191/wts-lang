@@ -1,5 +1,5 @@
 //! PROBE: the core of wtsc (texts of the sources and flags in, WAT or what is wrong out) for wasm32-unknown-unknown.
-//! Left out: main.rs (arguments, stdout), check.rs + temporary.rs (tsc, a process), link/ (wasm-opt, a process; wasm-encoder),
+//! Left out: main.rs (arguments, stdout), temporary.rs (a folder on the disk), link/ (wasm-opt, a process; wasm-encoder),
 //! lsp.rs (lsp-server, threads, stdio), bind.rs (only bind-rust uses it).
 #![allow(dead_code)]
 

@@ -23,7 +23,6 @@
       "title": "WebAssembly TypeScript",
       "properties": {
         "wts.wtsc": { "type": "string", "default": "wtsc", "description": "The compiler wtsc: a path, or a name of the PATH. ${workspaceFolder} is filled in." },
-        "wts.tsc": { "type": "string", "default": "", "description": "TypeScript 7 (tsc) for the check of null flow, members and definite assignment; empty: the compiler's refusals only." },
         "wts.arguments": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Arguments of a build that the server passes on, e.g. [\"--import\", \"name/=${workspaceFolder}/lib\"]." }
       }
     }

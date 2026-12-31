@@ -88,7 +88,9 @@ impl<'a> Compiler<'a> {
             TSAccessibility::Private if here.is_some_and(|h| self.same_class(h, owner)) => Ok(()),
             TSAccessibility::Protected if here.is_some_and(|h| self.is_under(h, owner)) => Ok(()),
             TSAccessibility::Private => self.fail(at, format!("the constructor of {name} is private: only the code of {name} makes an object of it")),
-            TSAccessibility::Protected => self.fail(at, format!("the constructor of {name} is protected: only the code of {name} and of the classes below it makes an object of it")),
+            TSAccessibility::Protected => {
+                self.fail(at, format!("the constructor of {name} is protected: only the code of {name} and of the classes below it makes an object of it"))
+            }
         }
     }
 

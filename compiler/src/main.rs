@@ -2,7 +2,8 @@
 //! server (lsp.rs); and the
 //! linker of Rust kernels with it.
 //!
-//! oxc parses the source. TypeScript's own checks (null flow, definite assignment ..) are made by `build --check`.
+//! oxc parses the source. The compiler checks it alone: null flow, members, definite assignment and the rest that TypeScript would say
+//! (sound.rs, nulls.rs, fields.rs, access.rs), also of what the build does not translate (compiler.rs, check_unbuilt).
 
 mod absent;
 mod access;
@@ -12,7 +13,6 @@ mod bind;
 mod builtins;
 mod callee;
 mod calls;
-mod check;
 mod closures;
 mod compiler;
 mod constants;
@@ -69,8 +69,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 wtsc <source.EXT..> [-o out.wat] [--export-all]                             translate the files and what they import, to one module
-wtsc build <source.EXT..> [-o out.wat] [--export-all] [--check=<tsc>] [--reporter]     check with TypeScript 7 (or env WTSC_CHECK), then translate
-    --mirror <folder>: kept for that check, the sources under names that end in .ts; without it a temporary folder
+wtsc build <source.EXT..> [-o out.wat] [--export-all] [--reporter]       the same
     --features=<a,b>: the features of Wasm that the module may use, each off unless named (docs/language.md has the table):
         exceptions exceptionsLegacy jsString jsStringImports jspi memory64 multiMemory relaxedSimd threads; also as multi-memory.
         +a,-b: with a and without b of what was said before (env WTSC_FEATURES is said first). A source reads them as $wts.feature.a
@@ -122,7 +121,6 @@ struct Arguments {
     out: Option<String>,
     export_all: bool,
     places: bool,
-    check: Option<String>,
     signatures: Option<String>,
     exports: Option<String>,
     module: Option<String>,
@@ -130,7 +128,6 @@ struct Arguments {
     codes: Option<String>,
     names: Option<String>,
     meta: Option<String>,
-    mirror: Option<String>,
     write: bool,
     every: bool,
     debug: Option<String>,
@@ -213,7 +210,7 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
                 continue;
             }
             "-o" => &mut out.out,
-            "--check" => &mut out.check,
+            "--check" | "--mirror" => return Err(format!("{name}: TypeScript is not run any more: the compiler checks the sources alone")),
             "--sig" => &mut out.signatures,
             "--exports" => &mut out.exports,
             "--module" => &mut out.module,
@@ -221,7 +218,6 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--codes" => &mut out.codes,
             "--names" => &mut out.names,
             "--meta" => &mut out.meta,
-            "--mirror" => &mut out.mirror,
             "--debug" => &mut out.debug,
             _ if arg.starts_with('-') => return Err(format!("{arg} is not known here\n{}", usage())),
             _ => {
@@ -261,11 +257,8 @@ fn files(args: &Arguments) -> Result<(), String> {
     Ok(())
 }
 
-fn translate(args: Arguments, checked: bool) -> Result<(), String> {
+fn translate(args: Arguments) -> Result<(), String> {
     let sources = sources(&args)?;
-    if checked && let Some(tsc) = args.check.or_else(|| from_environment("WTSC_CHECK")) {
-        check::check(&tsc, &sources, &args.modules, args.mirror.as_deref().map(Path::new))?;
-    }
     let made = compiler::compile(&sources, &args.modules, args.export_all, args.places)?;
     for (file, text) in [(&args.codes, made.codes), (&args.names, made.names), (&args.meta, made.meta)] {
         if let Some(file) = file {
@@ -380,8 +373,7 @@ fn run() -> Result<(), String> {
         Some("split-debug") => split_debug(&args).map_err(|e| format!("split-debug: {e}")),
         Some("join-debug") => join_debug(&args).map_err(|e| format!("join-debug: {e}")),
         Some("link-rust") => link_rust(args).map_err(|e| format!("link-rust: {e}")),
-        Some(_) => translate(args, true),
-        None => translate(args, false),
+        Some(_) | None => translate(args),
     }
 }
 

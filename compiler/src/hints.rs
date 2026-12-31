@@ -27,6 +27,9 @@ use crate::types::{ClassId, Type};
 /// A name that no source has: the place where the editor asks what could stand there.
 pub const HERE: &str = "wts$here";
 
+/// What a source may name besides its own, as lang/gc.d.ts declares it.
+pub const DECLARATIONS: &str = include_str!("../../lang/gc.d.ts");
+
 /// What the language gives, as gc.d.ts and its two companions declare it.
 struct Given {
     /// `i32x4`, or none.
@@ -38,7 +41,7 @@ struct Given {
 fn given() -> &'static [Given] {
     static ALL: std::sync::OnceLock<Vec<Given>> = std::sync::OnceLock::new();
     ALL.get_or_init(|| {
-        let text: &'static str = Box::leak(format!("{}{}{}", crate::check::DECLARATIONS, crate::simd::declarations(), crate::builtins::declarations()).into_boxed_str());
+        let text: &'static str = Box::leak(format!("{}{}{}", DECLARATIONS, crate::simd::declarations(), crate::builtins::declarations()).into_boxed_str());
         let (mut out, mut space) = (Vec::new(), None);
         for line in text.lines().map(str::trim) {
             if let Some(rest) = line.strip_prefix("declare namespace ") {

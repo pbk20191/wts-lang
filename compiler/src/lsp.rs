@@ -1,16 +1,15 @@
 //! `wtsc lsp`: a language server on stdin and stdout that says what is wrong with a file, what a name in it is (hover)
 //! and where that is declared (definition). When a file is opened or saved,
-//! the compiler runs on it as it lies on the disk, and what it refuses is shown at its place; with a TypeScript (`--check=<tsc>`, env
-//! WTSC_CHECK, or `initializationOptions.tsc`) also what that says, through the mirror, at the places of the real files (check.rs).
+//! the compiler runs on it as it lies on the disk, and what it refuses is shown at its place.
 //!
 //! Hover, definition, references, completion and the outline come from `wtsc hints <file>` (hints.rs), run at the first question after
 //! something changed. A text that is not saved is given to each run beside the real file (`--unsaved`). While one types, the
-//! compiler's refusals follow, a moment after the last key; TypeScript is asked when a file is opened or saved.
+//! compiler's refusals follow, a moment after the last key.
 //!
 //! References are those in the files that are open and in all they import: a file that nothing open leads to is not looked at, and
 //! there is no rename for that reason.
 //!
-//! Each run is a process of its own (`wtsc <file>`, `wtsc build <file> --check ..`): what the server shows is word for word what a
+//! Each run is a process of its own (`wtsc <file>`): what the server shows is word for word what a
 //! build prints, and a fault of the compiler ends that run, not the server.
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,17 +18,16 @@ use std::process::Command;
 
 use lsp_server::{Connection, Message, Notification, Response};
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    Diagnostic, DiagnosticSeverity, Position, Range, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions,
 };
 use serde_json::{Value, json};
 
 use crate::files::{EXTENSION, normal};
 
-/// What the runs are given: the TypeScript of the check, and the arguments of a build (`--import ..`).
+/// What the runs are given: the arguments of a build (`--import ..`).
 struct Settings {
     exe: PathBuf,
-    tsc: Option<String>,
     arguments: Vec<String>,
     /// The files that are open, by their key, and the text of those that are not saved: as it is, and where it lies for the runs.
     open: BTreeMap<String, PathBuf>,
@@ -129,18 +127,9 @@ fn refusal(line: &str) -> Option<(PathBuf, Range, &str)> {
     })
 }
 
-/// `file(line,col): error TS2322: what is wrong`, as TypeScript says it.
-fn typescript(line: &str) -> Option<(PathBuf, Range, &str, &str)> {
-    let (place, rest) = line.split_once("): error ")?;
-    let (file, numbers) = place.rsplit_once('(')?;
-    let (row, column) = numbers.split_once(',')?;
-    let (code, message) = rest.split_once(": ")?;
-    Some((PathBuf::from(file), at(row, column)?, code, message))
-}
-
 /// What a run printed when it failed; None when it went well.
 fn said(settings: &Settings, folder: &Path, arguments: &[&str]) -> Option<String> {
-    let run = Command::new(&settings.exe).current_dir(folder).args(arguments).args(&settings.arguments).args(settings.beside()).env_remove("WTSC_CHECK").output();
+    let run = Command::new(&settings.exe).current_dir(folder).args(arguments).args(&settings.arguments).args(settings.beside()).output();
     match run {
         Ok(out) if out.status.success() => None,
         Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
@@ -149,17 +138,16 @@ fn said(settings: &Settings, folder: &Path, arguments: &[&str]) -> Option<String
 }
 
 /// Everything wrong with [file] and with what it imports, by the file it is in.
-fn diagnostics(settings: &Settings, file: &Path, with_tsc: bool) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
+fn diagnostics(settings: &Settings, file: &Path) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
     let folder = file.parent().unwrap_or(Path::new("."));
     let name = file.to_string_lossy();
     let mut out: BTreeMap<PathBuf, Vec<Diagnostic>> = BTreeMap::new();
-    let mut tell = |path: PathBuf, range: Range, source: &str, code: Option<&str>, message: &str| {
+    let mut tell = |path: PathBuf, range: Range, message: &str| {
         let path = if path.is_absolute() { normal(&path) } else { normal(&folder.join(path)) };
         out.entry(path).or_default().push(Diagnostic {
             range,
             severity: Some(DiagnosticSeverity::ERROR),
-            code: code.map(|c| NumberOrString::String(c.into())),
-            source: Some(source.into()),
+            source: Some("wtsc".into()),
             message: message.into(),
             ..Diagnostic::default()
         });
@@ -175,22 +163,7 @@ fn diagnostics(settings: &Settings, file: &Path, with_tsc: bool) -> BTreeMap<Pat
             }
         }
         for (path, range, message) in found {
-            tell(path, range, "wtsc", None, &message);
-        }
-    }
-    if let Some(tsc) = settings.tsc.as_ref().filter(|_| with_tsc)
-        && let Some(text) = said(settings, folder, &["build", &name, "--check", tsc])
-    {
-        // the lines of TypeScript; what the translation says after a check that passed is told above
-        let mut found = false;
-        for line in text.lines() {
-            if let Some((path, range, code, message)) = typescript(line) {
-                tell(path, range, "tsc", Some(code), message);
-                found = true;
-            }
-        }
-        if !found && text.lines().next().and_then(refusal).is_none() && !text.is_empty() {
-            tell(file.into(), Range::default(), "tsc", None, &text);
+            tell(path, range, &message);
         }
     }
     out
@@ -283,10 +256,10 @@ const ANSWERED: [&str; 5] = ["textDocument/hover", "textDocument/definition", "t
 type Shown = HashMap<String, BTreeMap<String, String>>;
 
 /// Runs the compiler on [file] and shows what it said, in each file it said it of; what it said before and says no more is taken away.
-fn tell(connection: &Connection, settings: &Settings, shown: &mut Shown, file: &Path, uri: &str, with_tsc: bool) -> Result<(), String> {
+fn tell(connection: &Connection, settings: &Settings, shown: &mut Shown, file: &Path, uri: &str) -> Result<(), String> {
     // the file itself under the name the client gave it
     let mut now: BTreeMap<String, (String, Vec<Diagnostic>)> = BTreeMap::from([(key(file), (uri.to_string(), Vec::new()))]);
-    for (path, list) in diagnostics(settings, file, with_tsc) {
+    for (path, list) in diagnostics(settings, file) {
         now.entry(key(&path)).or_insert_with(|| (uri_of(&path), Vec::new())).1.extend(list);
     }
     for (_, uri) in shown.remove(&key(file)).unwrap_or_default().iter().filter(|(k, _)| !now.contains_key(*k)) {
@@ -299,26 +272,16 @@ fn tell(connection: &Connection, settings: &Settings, shown: &mut Shown, file: &
     Ok(())
 }
 
-/// [arguments]: those of a build that the runs are given too (`--import name=file`), and `--check=<tsc>`.
+/// [arguments]: those of a build that the runs are given too (`--import name=file`).
 pub fn serve(arguments: Vec<String>) -> Result<(), String> {
     let told = |e: &dyn std::fmt::Display| format!("lsp: {e}");
     let (connection, threads) = Connection::stdio();
     let started = connection.initialize(serde_json::to_value(capabilities()).map_err(|e| told(&e))?).map_err(|e| told(&e))?;
     let options = &started["initializationOptions"];
-    let (mut tsc, mut rest) = (None, Vec::new());
-    let mut given = arguments.into_iter();
-    while let Some(argument) = given.next() {
-        match argument.strip_prefix("--check") {
-            Some("") => tsc = given.next(),
-            Some(value) if value.starts_with('=') => tsc = Some(value[1..].into()),
-            _ => rest.push(argument),
-        }
-    }
+    let mut rest = arguments;
     rest.extend(options["arguments"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)));
-    let tsc = options["tsc"].as_str().map(String::from).or(tsc).or_else(|| std::env::var("WTSC_CHECK").ok()).filter(|t| !t.is_empty());
     let mut settings = Settings {
         exe: std::env::current_exe().map_err(|e| told(&e))?,
-        tsc,
         arguments: rest,
         open: BTreeMap::new(),
         unsaved: BTreeMap::new(),
@@ -335,7 +298,7 @@ pub fn serve(arguments: Vec<String>) -> Result<(), String> {
                 Ok(message) => Some(message),
                 Err(e) if e.is_timeout() => {
                     for (file, uri) in std::mem::take(&mut waiting).into_values() {
-                        tell(&connection, &settings, &mut shown, &file, &uri, false).map_err(|e| told(&e))?;
+                        tell(&connection, &settings, &mut shown, &file, &uri).map_err(|e| told(&e))?;
                     }
                     continue;
                 }
@@ -366,7 +329,7 @@ pub fn serve(arguments: Vec<String>) -> Result<(), String> {
                         if let Some(text) = note.params["textDocument"]["text"].as_str().filter(|t| !t.is_empty() && std::fs::read_to_string(&file).is_ok_and(|disk| disk != *t)) {
                             settings.typed(file.clone(), text.into())?;
                         }
-                        tell(&connection, &settings, &mut shown, &file, uri, true).map_err(|e| told(&e))?;
+                        tell(&connection, &settings, &mut shown, &file, uri).map_err(|e| told(&e))?;
                     }
                     "textDocument/didChange" => {
                         let Some(text) = note.params["contentChanges"].as_array().and_then(|c| c.last()).and_then(|c| c["text"].as_str()) else { continue };
@@ -377,7 +340,7 @@ pub fn serve(arguments: Vec<String>) -> Result<(), String> {
                         settings.unsaved.remove(&key(&file));
                         settings.known.clear();
                         waiting.remove(&key(&file));
-                        tell(&connection, &settings, &mut shown, &file, uri, true).map_err(|e| told(&e))?;
+                        tell(&connection, &settings, &mut shown, &file, uri).map_err(|e| told(&e))?;
                     }
                     "textDocument/didClose" => {
                         settings.open.remove(&key(&file));

@@ -1,6 +1,6 @@
 // The tests in a browser: node test/tools/browser.mjs <chrome | firefox | safari | path of one> [test/lang.test.mjs ..] [--parts=3] [--limit=100]
 // The files of ../ run as they are, each in a Worker of a page. What they take from Node is browser/node.mjs, which asks this program for files and for
-// the compiler. TypeScript is left out (GC_NOCHECK): it says nothing of the browser, and `npm test` has it. Nothing is drawn: no GPU is called, neither a card nor one in software.
+// the compiler. Nothing is drawn: no GPU is called, neither a card nor one in software.
 import { spawn } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -25,7 +25,7 @@ const NOT_HERE = ['lsp.test.mjs', 'debug.test.mjs'];
 const files = (asked.length ? asked.map((f) => basename(f)) : readdirSync(resolve(WTS, 'test')).filter((f) => f.endsWith('.test.mjs'))).filter((f) => !NOT_HERE.includes(f));
 
 const TOKEN = randomBytes(16).toString('hex'), TMP = tmpdir(), PROGRAMS = /^(wtsc|wasm-opt|wasm-merge|rustc)(\.exe)?$/;
-const env = { GC_NOCHECK: '1', ...Object.fromEntries(['WTSC', 'WASM_OPT', 'WASM_MERGE'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
+const env = { ...Object.fromEntries(['WTSC', 'WASM_OPT', 'WASM_MERGE'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
 /** Only what the tests make for themselves is written. */
 const ours = (path) => { const p = resolve(path); if (!p.startsWith(join(TMP, 'wts-lang-'))) throw new Error(`${path}: not a folder of the tests`); return p; };
 const run = ({ command, args, env: more }) => new Promise((done) => {

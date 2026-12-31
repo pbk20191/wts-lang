@@ -1,12 +1,11 @@
-// wtsc lsp (../compiler/src/lsp.rs): over stdin and stdout, a file that is opened or saved gets what the compiler refuses in it, and what
-// TypeScript says of it through the mirror, at the places of the real .wts file.
+// wtsc lsp (../compiler/src/lsp.rs): over stdin and stdout, a file that is opened or saved gets what the compiler refuses in it, at
+// its place in the .wts file.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { test } from 'node:test';
-import { BIN, CHECKED, OUT, SUBSET_EXT, lang, skip } from './helpers.mjs';
+import { BIN, OUT, SUBSET_EXT, lang } from './helpers.mjs';
 
 /** A server and what it has sent: the messages are `Content-Length: n\r\n\r\n` and n bytes of JSON. */
 function server(args = []) {
@@ -74,8 +73,8 @@ lang('lsp: a refusal is shown at its place when the file is opened, and taken aw
   assert.equal(await s.closed, 0);
 });
 
-test('lsp: what TypeScript says comes through the mirror with the path of the .wts file', { skip: skip || !CHECKED && 'no TypeScript 7 for the check' }, async (t) => {
-  const s = server([`--check=${process.env.WTSC_CHECK}`]);
+lang('lsp: what the null flow refuses is shown at its place in the .wts file', async (t) => {
+  const s = server();
   t.after(() => s.kill());
   s.send({ id: 1, method: 'initialize', params: { processId: process.pid, rootUri: null, capabilities: {} } });
   await s.next((m) => m.id === 1);
@@ -83,11 +82,10 @@ test('lsp: what TypeScript says comes through the mirror with the path of the .w
   const f = file('lsp_null', 'class A { next: A | null = null; v: i32 = 0; }\nexport function f(a: A): i32 { return a.next.v; }\n');
   open(s, f);
   const list = await s.told(f.uri);
-  const ts = list.filter((d) => d.source === 'tsc');
-  assert.equal(ts.length, 1, JSON.stringify(list));
-  assert.match(ts[0].message, /is possibly 'null'/);
-  assert.match(ts[0].code, /^TS\d+$/);
-  assert.deepEqual(ts[0].range.start, { line: 1, character: 'export function f(a: A): i32 { return '.length });
+  assert.equal(list.length, 1, JSON.stringify(list));
+  assert.equal(list[0].source, 'wtsc');
+  assert.match(list[0].message, /a\.next may be null/);
+  assert.deepEqual(list[0].range.start, { line: 1, character: 'export function f(a: A): i32 { return '.length });
   s.send({ id: 2, method: 'shutdown' });
   await s.next((m) => m.id === 2);
   s.send({ method: 'exit' });

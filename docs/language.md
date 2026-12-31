@@ -23,8 +23,9 @@ Apart: [module.md](module.md) (several results, tail calls, tables, tags, data s
 
 ## 1. Sources and modules
 
-- A source ends in `.wts` and is TypeScript: with the declarations in `lang/` TypeScript 7 checks it. Two spellings are ours: `export @open class`
-  and `@open` before a method, which TypeScript takes as decorators.
+- A source ends in `.wts` and is TypeScript, with the declarations in `lang/`. Two spellings are ours: `export @open class` and `@open` before a
+  method, which TypeScript takes as decorators. `wtsc` checks it alone, as strict TypeScript would (section 22): what it reads and does not
+  translate too.
 - The files that are given and all that they import become **one module**. Files may import each other.
 - The exports of the module are the exported functions of the files that are given (the entries); with `--export-all`, of every file.
 - `import { a, b as c } from './list'`, `export`, `export { a } from './list'`; the end `.wts` is not written. There are no default
@@ -156,7 +157,7 @@ export function made(): i32 { return Point.made; }                              
 | `static n: i32 = 0`, `static readonly N = 4` | a global; the number at each use |
 | `get x()`, `set x(v)` | methods, called where it says `o.x` and `o.x = v` |
 | `x instanceof C`, `is<C[]>(x)`, `x as C` | `ref.test`, `ref.test`, `ref.cast` (traps); nothing towards a base |
-| `private`, `protected` | nothing: TypeScript's to say |
+| `private`, `protected` | nothing: who names the member is checked, also of a constructor |
 
 - A plain class is exactly its fields. An object has no header of ours, no name and no table.
 - A class is final unless it says `@open`, and only an open class is extended. The type then depends on the class alone, not on what
@@ -305,7 +306,7 @@ export function run(): f64 {                                                    
   to make another fit. Where nothing says it, the types are written: `f<i32>(x)`.
 - **Methods with type parameters** are functions that are given the object. They are called by name: not `@open`, not `abstract`, not
   overridden, not in an interface.
-- `T extends number`, `T extends Shape` are checked by TypeScript. In a body, `isInteger<T>()`, `isFloat<T>()`, `isReference<T>()`,
+- `T extends number` (any number type), `T extends Shape`: a copy is made only for a type that is one. In a body, `isInteger<T>()`, `isFloat<T>()`, `isReference<T>()`,
   `isNullable<T>()` and `sizeof<T>()` are known for each copy, and the side of an `if` that does not hold is not translated.
 - A class with type parameters has no static fields. An interface may have type parameters.
 - A copy that asks for a next one without end is refused.
@@ -542,8 +543,8 @@ export function run(): i32 {                                                    
 ## 22. The compiler and its tools
 
 ```
-wtsc <a.wts> -o a.wat                                translate alone
-wtsc build <a.wts> --check=<tsc> -o a.wat            TypeScript first, then translate
+wtsc <a.wts> -o a.wat                                check and translate
+wtsc build <a.wts> -o a.wat                          the same
 wasm-opt a.wat $(wtsc binaryen-flags) -O2 -o a.wasm  the binary: Binaryen
 ```
 
@@ -583,8 +584,11 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
 
 ### The rest
 
-- **TypeScript beside it.** `build --check=<tsc>` (or env `WTSC_CHECK`) runs TypeScript 7 over copies of the sources (`--mirror <folder>` keeps them) and tells its
-  errors with the places of the real files. Alone the compiler refuses what it cannot translate, and what would be unsound: null, types, missing returns.
+- **The check.** The compiler refuses what it cannot translate, and what strict TypeScript would refuse: null flow (section 9), members and who may
+  name them (`private`, `protected`), a variable read or a field left before it has a value, missing returns, types, `readonly`, what a type
+  parameter extends. It also reads what the build does not translate, and throws away what that reading makes: the body of a generic, in a copy of
+  its own where each type parameter is what it extends (`unknown` where it extends nothing; none where it extends `number`), and the side of a
+  condition of the build that is not taken, with that feature or bool of `--define` the other way, one at a time. TypeScript itself is not run.
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.
 
   ```json
@@ -610,7 +614,7 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
 
   `test/meta.test.mjs` has a loader of ten lines that knows nothing but this file.
 - **Marks written by the compiler**: `wtsc open`, `vobject`, `closures`, `nulls`, each with `--write`, for sources that come from another language.
-- **`wtsc lsp`**, a language server on stdin and stdout: errors as one types (TypeScript's when a file is opened or saved), hover, go to definition, references,
+- **`wtsc lsp`**, a language server on stdin and stdout: errors as one types, hover, go to definition, references,
   completion, the outline of a file. References are those in the open files and what they import, and there is no rename for that reason. A client for VS Code:
   `editors/vscode`. `wtsc hints <a.wts>` prints the same facts as JSON.
 

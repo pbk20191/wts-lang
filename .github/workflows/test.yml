@@ -46,7 +46,6 @@ jobs:
       - run: |
           echo "$PWD/.toolchain/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
           echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
-      - run: npm install --no-audit --no-fund
       - run: npm run build
         id: build
       - run: cargo check --manifest-path compiler-wasm/Cargo.toml
@@ -56,10 +55,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
         with: { bun-version: "${{ env.BUN }}" }
-      # the editor's server and the debugger are for Node alone; memory64 is off in Bun unless it is asked for; TypeScript has looked in `npm test`
+      # the editor's server and the debugger are for Node alone; memory64 is off in Bun unless it is asked for
       - name: bun test
         if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
-        env: { GC_NOCHECK: 1, BUN_JSC_useWasmMemory64: 1 }
+        env: { BUN_JSC_useWasmMemory64: 1 }
         run: bun test --timeout 40000 $(ls ./test/*.test.mjs | grep -v -e /lsp.test -e /debug.test)
       # and in SpiderMonkey: the Firefox that the runner has, without a window and without a GPU
       - name: Firefox

@@ -1,6 +1,6 @@
 // GC modules: the forms of TypeScript that the first engine code had to write around. What JavaScript itself runs is the measure.
 import assert from 'node:assert/strict';
-import { CHECKED, CLOSED, asJs, build, refuses, lang, watOf } from './helpers.mjs';
+import { CLOSED, asJs, build, refuses, lang, watOf } from './helpers.mjs';
 
 /** Runs [calls] on the Wasm as it is written, on the optimised one and on the source as JavaScript. */
 function same(name, source, calls) {
@@ -40,9 +40,9 @@ lang('an assignment is an expression: its value, and what finds its place runs o
     function id(a: A): i32 { return a.v; }
     export function f(): i32 { let a = new A(); const b: A = new B(); b.v = 3; return a.get(id(a = b)) * 100 + a.get(1); }`, [['f']]);
   refuses('a1', 'export function f(x: f64): f64 { return x++; }', /\+\+ and -- are for i32 and i64/);
-  refuses('a2', 'export function f(a: i32): i32 { return a ||= 1; }', CHECKED ? /./ : /\|\|= is not in the subset/);
+  refuses('a2', 'export function f(a: i32): i32 { return a ||= 1; }', /\|\|= is not in the subset/);
   refuses('a3', 'export function f(a: i32): i32 { return (a = 1, a); }', /stands in the head of a for only/);
-  refuses('a4', 'export function f(): i32 { const a = 1; return a++; }', CHECKED ? /./ : /a is a const/);
+  refuses('a4', 'export function f(): i32 { const a = 1; return a++; }', /a is a const/);
 });
 
 lang('for with several steps, do, and names of loops', () => {
@@ -61,8 +61,8 @@ lang('for with several steps, do, and names of loops', () => {
     export function block(n: i32): i32 { let s = 0; for (let i = 0; i < n; i++) { check: { if (i == 2) break check; if (i == 3) continue; if (i == 5) break; s += 1; } s += 100; } return s; }
     export function which(n: i32): i32 { let s = 0; pick: switch (n) { case 1: for (;;) { s++; if (s > 3) break pick; } default: s = 50; } return s; }`,
   [['two', 9], ['init', 5], ['once', 0], ['once', 5], ['once', 50], ['outer', 7], ['block', 9], ['which', 1], ['which', 2]]);
-  refuses('n1', 'export function f(): void { for (;;) { break far; } }', CHECKED ? /./ : /no loop around this has the name far/);
-  refuses('n2', 'export function f(): void { a: { continue a; } }', CHECKED ? /./ : /no loop around this has the name a/);
+  refuses('n1', 'export function f(): void { for (;;) { break far; } }', /no loop around this has the name far/);
+  refuses('n2', 'export function f(): void { a: { continue a; } }', /no loop around this has the name a/);
 });
 
 lang('static: a field is a global, a readonly number is the number, a method is a function', () => {
@@ -85,8 +85,8 @@ lang('static: a field is a global, a readonly number is the number, a method is 
   assert.match(wat, /\(call \$Pool::make \(i32\.const 5\) \(i32\.const 0\)\)/);
   assert.match(build('static.closed', source, CLOSED).f.toString(), /native/);
   refuses('t1', 'class L<T> { static n: i32 = 0; }', /has no static members/);
-  refuses('t2', '@open class A extends VObject { static readonly n: i32 = 1; }\nexport function f(): void { A.n = 2; }', CHECKED ? /./ : /A\.n is readonly/);
-  refuses('t3', '@open class A extends VObject { static n: i32 = 1; }\nexport function f(): i32 { return A.m; }', CHECKED ? /./ : /A\.m: no static field/);
+  refuses('t2', '@open class A extends VObject { static readonly n: i32 = 1; }\nexport function f(): void { A.n = 2; }', /A\.n is readonly/);
+  refuses('t3', '@open class A extends VObject { static n: i32 = 1; }\nexport function f(): i32 { return A.m; }', /A\.m: no static field/);
   refuses('t4', '@open class A extends VObject { static f(): i32 { return this.g(); } static g(): i32 { return 1; } }', /no this here/);
   refuses('t5', '@open class A extends VObject { static get x(): i32 { return 1; } }', /static getter/);
 });
@@ -106,10 +106,10 @@ lang('getters and setters are methods: by name, or through the table where one i
   const wat = watOf('accessor');
   assert.match(wat, /\(call \$A\.set:v /);
   assert.equal(wat.match(/call_ref/g).length, 2, 'only what is overridden: twice');
-  refuses('g1', '@open class A extends VObject { get x(): i32 { return 1; } }\nexport function f(a: A): void { a.x = 2; }', CHECKED ? /./ : /x has a getter only/);
-  refuses('g2', '@open class A extends VObject { set x(v: i32) {} }\nexport function f(a: A): void { a.x += 2; }', CHECKED ? /./ : /has a setter only/);
+  refuses('g1', '@open class A extends VObject { get x(): i32 { return 1; } }\nexport function f(a: A): void { a.x = 2; }', /x has a getter only/);
+  refuses('g2', '@open class A extends VObject { set x(v: i32) {} }\nexport function f(a: A): void { a.x += 2; }', /has a setter only/);
   refuses('g3', '@open class A extends VObject { get x(): i32 { return 1; } set x(v: i32) {} }\n@open class B extends A { override get x(): i32 { return 2; } }', /B\.x hides the setter of its base/);
-  refuses('g4', '@open class A extends VObject { x: i32 = 0; }\n@open class B extends A { get x(): i32 { return 2; } }', CHECKED ? /./ : /x is a field and a getter/);
+  refuses('g4', '@open class A extends VObject { x: i32 = 0; }\n@open class B extends A { get x(): i32 { return 2; } }', /x is a field and a getter/);
 });
 
 lang('instanceof is ref.test; where it holds the variable has the class, cast once', () => {
@@ -127,7 +127,7 @@ lang('instanceof is ref.test; where it holds the variable has the class, cast on
     export function f(k: i32): i32 { const s: Shape = k == 0 ? new Q() : new R(); return s instanceof Q ? s.s : s.area(); }`);
   assert.deepEqual([g.f(0), g.f(1)], [3, 1]);
   // a variable that is assigned to may be another object by then: its type stays
-  if (!CHECKED) refuses('o1', '@open class A extends VObject {} @open class B extends A { w: i32 = 1; }\nexport function f(a: A): i32 { if (a instanceof B) { a = new A(); return a.w; } return 0; }', /a\.w: no field/);
+  refuses('o1', '@open class A extends VObject {} @open class B extends A { w: i32 = 1; }\nexport function f(a: A): i32 { if (a instanceof B) { a = new A(); return a.w; } return 0; }', /a\.w: no field/);
   refuses('o2', '@open class A extends VObject { p: i32 = 0; } @open class B { q: i32 = 0; }\nexport function f(a: A): bool { return a instanceof B; }', /A is never a B/);
   refuses('o3', 'class L<T> { v: T | null = null; }\n@open class A {}\nexport function f(a: A): bool { return a instanceof L; }', /which copy of it is not said/);
 });
@@ -155,8 +155,8 @@ lang('a parameter with a value: the call fills it in', () => {
     export function f(): f64 { return sum(1) + sum(1, 2) * 100.0 + sum(1, 2, 3.0) * 10000.0; }
     export function g(): i32 { const p = new P(), q: P = new Q(); return p.at() + p.at(1) * 1000 + q.at() * 100000 + new P(3, false).at(2, q); }`, [['f'], ['g']]);
   refuses('d1', 'function f(a: i32, b: i32 = a): void {}', /a constant is made of/);
-  refuses('d2', 'function f(a: i32 = 1.5): void {}', CHECKED ? /./ : /1\.5 is no i32|./);
-  refuses('d3', 'function f(a: i32, b: i32 = 1): void {}\nexport function g(): void { f(); }', CHECKED ? /./ : /1 to 2 arguments are needed/);
+  refuses('d2', 'function f(a: i32 = 1.5): void {}', /1\.5 is no i32|./);
+  refuses('d3', 'function f(a: i32, b: i32 = 1): void {}\nexport function g(): void { f(); }', /1 to 2 arguments are needed/);
   refuses('d4', '@open class A extends VObject { @open m(a: i32 = 1): void {} }\n@open class B extends A { override m(a: i32 = 2): void {} }', /an override has the same/);
   refuses('d5', 'function f(a?: i32): void {}', /says what it is then/);
 });
@@ -169,7 +169,7 @@ lang('a class with [i: i32]: T is indexed: at(i) and set(i, v)', () => {
     export function sq(): i32 { return new Fixed()[7]; }`);
   assert.deepEqual([g.f(), g.sq()], [452.5, 49]);
   refuses('x1', '@open class A extends VObject { [i: i32]: i32; at(i: i32): i32 { return 0; } }', /has the method set/);
-  refuses('x2', '@open class A extends VObject { readonly [i: i32]: i32; at(i: i32): i32 { return 0; } }\nexport function f(a: A): void { a[0] = 1; }', CHECKED ? /./ : /A\[i\] is readonly/);
+  refuses('x2', '@open class A extends VObject { readonly [i: i32]: i32; at(i: i32): i32 { return 0; } }\nexport function f(a: A): void { a[0] = 1; }', /A\[i\] is readonly/);
 });
 
 lang('parameters by name: an object written out is only a way to write the arguments', () => {
@@ -193,8 +193,8 @@ lang('parameters by name: an object written out is only a way to write the argum
   const names = [['plain'], ['turned'], ['order'], ['shorthand'], ['nothing']];
   same('named', source, names);
   const f = 'function f({ a, b = 2 }: { a: i32; b?: i32 }): i32 { return a + b; }\n';
-  refuses('n0', `${f}export function g(): i32 { return f({ b: 1 }); }`, CHECKED ? /Property 'a' is missing/ : /n0\.\w+:2:\d+: a is needed/);
-  refuses('n1', `${f}export function g(): i32 { return f({ a: 1, c: 1 }); }`, CHECKED ? /'c' does not exist/ : /c is not one of its names/);
+  refuses('n0', `${f}export function g(): i32 { return f({ b: 1 }); }`, /n0\.\w+:2:\d+: a is needed/);
+  refuses('n1', `${f}export function g(): i32 { return f({ a: 1, c: 1 }); }`, /c is not one of its names/);
   refuses('n2', `${f}export function g(): i32 { return f({ a: 1.5 }); }`, /1\.5 is no i32|f64 given/);
   refuses('n3', '@open class P extends VObject { a: i32 = 0; b: i32 = 0; }\n' + `${f}export function g(p: P): i32 { return f(p); }`, /n3\.\w+:3:\d+: by name, written out here: \{ a: \.\., b: \.\. \}/);
   refuses('n4', 'function f({ a }: { a?: i32 }): void {}', /a may be left out: a = 0/);

@@ -13,8 +13,5 @@
     "build:dist": "cargo build --profile dist --manifest-path compiler/Cargo.toml",
     "test": "node --test \"test/*.test.mjs\"",
     "hello": "node examples/hello/run.mjs"
-  },
-  "devDependencies": {
-    "typescript": "7.0.2"
   }
 }
