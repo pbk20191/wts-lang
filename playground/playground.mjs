@@ -7,7 +7,7 @@ import { SAMPLE } from './sample.mjs';
 
 // ?check (test/tools/playground.mjs): a failure before the check starts is told too
 if (new URLSearchParams(location.search).has('check')) {
-  const fail = (e) => fetch('/told', { method: 'POST', body: JSON.stringify({ ok: false, agent: navigator.userAgent, error: String(e?.stack ?? e?.message ?? e) }) });
+  const fail = (e) => fetch('/told', { method: 'POST', body: JSON.stringify({ ok: false, agent: navigator.userAgent, error: `${e}\n${e?.stack ?? ''}` }) });
   addEventListener('error', (e) => fail(e.error ?? e.message));
   addEventListener('unhandledrejection', (e) => fail(e.reason));
 }
@@ -196,7 +196,8 @@ async function check() {
   const there = await ask('textDocument/definition', at(main, position));
   if (!there?.uri.endsWith('/math.wts')) throw new Error(`definition: ${JSON.stringify(there)}`);
   steps.push('definition in math.wts');
-  const items = await ask('textDocument/completion', at(main, { lineNumber: line + 1, column: 1 }));
+  // what may stand where fib stands
+  const items = await ask('textDocument/completion', at(main, position));
   if (!items?.some((i) => i.label === 'Greeter')) throw new Error('completion has no Greeter');
   steps.push('completion');
   const text = math.getValue();
@@ -213,5 +214,5 @@ async function check() {
 }
 if (new URLSearchParams(location.search).has('check')) {
   const tell = (what) => fetch('/told', { method: 'POST', body: JSON.stringify(what) });
-  check().then(tell, (e) => tell({ ok: false, agent: navigator.userAgent, error: String(e.stack ?? e) }));
+  check().then(tell, (e) => tell({ ok: false, agent: navigator.userAgent, error: `${e}\n${e?.stack ?? ''}` }));
 }
