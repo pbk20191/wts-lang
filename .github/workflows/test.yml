@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  BINARYEN: version_132
+  BINARYEN: version_133
   BUN: 1.5.0
 jobs:
   test:
@@ -28,10 +28,21 @@ jobs:
         with: { node-version: 26 }
       # the Rust that the tests of link-rust ask for
       - run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+      # what the crates of the two compilers are built to; ours are built anew each time
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            compiler
+            compiler-wasm
+      - uses: actions/cache@v4
+        id: binaryen
+        with: { path: .toolchain, key: "binaryen-${{ env.BINARYEN }}-${{ matrix.binaryen }}" }
       - name: Binaryen
+        if: steps.binaryen.outputs.cache-hit != 'true'
         run: |
           mkdir -p .toolchain
           curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-${{ matrix.binaryen }}.tar.gz" | tar xz -C .toolchain
+      - run: |
           echo "$PWD/.toolchain/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
           echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
       - run: npm install --no-audit --no-fund
