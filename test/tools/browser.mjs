@@ -20,8 +20,8 @@ const isSafari = which === 'safari';
 const browser = isSafari ? 'open' : (FOUND[which] ?? [which]).find((p) => p && existsSync(p));
 if (!browser) { console.error(`${which} is not found: its path as the first argument, or env ${which.toUpperCase()}`); process.exit(2); }
 const isFirefox = /firefox/i.test(basename(browser));
-// the editor's server and the debugger of Node run no Wasm of a page
-const NOT_HERE = ['lsp.test.mjs', 'wasm_lsp.test.mjs', 'vscode.test.mjs', 'playground.test.mjs', 'debug.test.mjs'];
+// the editor's server and the debugger of Node run no Wasm of a page, nor does the script that makes a draft of a release
+const NOT_HERE = ['lsp.test.mjs', 'wasm_lsp.test.mjs', 'vscode.test.mjs', 'playground.test.mjs', 'debug.test.mjs', 'draft.test.mjs'];
 const files = (asked.length ? asked.map((f) => basename(f)) : readdirSync(resolve(WTS, 'test')).filter((f) => f.endsWith('.test.mjs'))).filter((f) => !NOT_HERE.includes(f));
 
 const TOKEN = randomBytes(16).toString('hex'), TMP = tmpdir(), PROGRAMS = /^(wtsc|wasm-opt|wasm-merge|rustc)(\.exe)?$/;
