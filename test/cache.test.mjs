@@ -17,8 +17,8 @@ function folder(files = {}) {
   return dir;
 }
 /** wtsc with [args]: its output, and whether the build was found in the cache. */
-function wtsc(args, env = {}) {
-  const r = spawnSync(BIN, args, { encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, WTSC_CACHE_LOG: '1', ...env } });
+function wtsc(args, env = {}, cwd = undefined) {
+  const r = spawnSync(BIN, args, { encoding: 'utf8', maxBuffer: 1 << 28, cwd, env: { ...process.env, WTSC_CACHE_LOG: '1', ...env } });
   if (r.error) throw r.error;
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, found: /^cache: found/m.test(r.stderr), kept: /^cache: kept/m.test(r.stderr) };
 }
@@ -66,7 +66,7 @@ lang('a change of a file, or of a file that it imports, builds anew; the text as
   const changed = build(main, 'imp3');
   assert.ok(!changed.found, 'a file two imports away changed');
   assert.match(changed.stderr, /b\.wts changed, which a\.wts imports/);
-  assert.notDeepEqual(changed.all, before.all);
+  assert.notEqual(changed.all[0], before.all[0]);
   assert.deepEqual(changed.all, build(main, 'imp4', [], off).all);
   writeFileSync(b, `export function b(): i32 { return 40; }\n`);
   const back = build(main, 'imp5');
@@ -96,9 +96,16 @@ lang('another feature, another value of --define, another working folder where t
   assert.notEqual(made[0], made[1]);
   assert.ok(build(main, 'flagenv', ['--define', 'N=2'], { WTSC_FEATURES: `${process.env.WTSC_FEATURES},threads` }).found, 'threads in WTSC_FEATURES is --features=+threads');
   // -g names the files from the working folder: another one is another module
-  const elsewhere = spawnSync(BIN, ['build', main, '--define', 'N=2', '-g', '-o', resolve(OUT, 'flagcwd.wat')], { cwd: dir, encoding: 'utf8', env: { ...process.env, WTSC_CACHE_LOG: '1' } });
+  const placed = ['build', main, '--define', 'N=2', '-g', '-o', resolve(OUT, 'flagcwd.wat')];
+  const read = () => readFileSync(resolve(OUT, 'flagcwd.wat'), 'utf8');
+  assert.equal(wtsc(placed).status, 0);
+  assert.ok(wtsc(placed).found, 'from this working folder, the second time');
+  const elsewhere = wtsc(placed, {}, dir);
   assert.equal(elsewhere.status, 0, elsewhere.stderr);
-  assert.doesNotMatch(elsewhere.stderr, /cache: found/);
+  assert.ok(!elsewhere.found, 'from the folder of the file');
+  const there = read();
+  assert.equal(wtsc(placed, off, dir).status, 0);
+  assert.equal(there, read(), 'as a build without the cache from that folder');
 });
 
 lang('a change in the standard library, or another folder for it, builds anew', () => {
@@ -116,7 +123,7 @@ lang('a change in the standard library, or another folder for it, builds anew', 
   const changed = build(main, 'std4', [], { WTSC_STD: std });
   assert.ok(!changed.found);
   assert.match(changed.stderr, /std\/mine\.wts changed, which main\.wts imports/);
-  assert.notDeepEqual(changed.all, first.all);
+  assert.notEqual(changed.all[0], first.all[0]);
   assert.deepEqual(changed.all, build(main, 'std5', [], { WTSC_STD: std, ...off }).all);
 });
 
