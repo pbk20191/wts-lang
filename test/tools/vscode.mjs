@@ -4,7 +4,7 @@
 //
 //   npm install --prefix <folder> @vscode/test-electron@4.0.0
 //   node test/tools/vscode.mjs <the .vsix> <folder> [the folder with a wtsc]        (Linux without a screen: xvfb-run -a node ..)
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
@@ -24,6 +24,8 @@ try {
   const host = join(aside, 'host');
   mkdirSync(host);
   writeFileSync(join(host, 'package.json'), JSON.stringify({ name: 'host', publisher: 'test', version: '0.0.1', engines: { vscode: '^1.90.0' } }));
+  // beside it, and not in the repository, whose package.json makes a .js a module
+  copyFileSync(join(HERE, 'vscode-web.js'), join(host, 'test.js'));
   const bare = process.env.PATH.split(delimiter).filter((folder) => !existsSync(join(folder, `wtsc${EXE}`)));
   for (const [server, path] of [['wasm', bare], ...(compiler ? [['wtsc', [compiler, ...bare]]] : [])]) {
     const workspace = join(aside, `workspace-${server}`);
@@ -31,7 +33,7 @@ try {
     process.env.PATH = path.join(delimiter);
     console.log(`the server ${server}:`);
     await runTests({
-      vscodeExecutablePath, extensionDevelopmentPath: host, extensionTestsPath: join(HERE, 'vscode-web.js'),
+      vscodeExecutablePath, extensionDevelopmentPath: host, extensionTestsPath: join(host, 'test.js'),
       launchArgs: [workspace, ...profile, '--skip-welcome', '--skip-release-notes'], extensionTestsEnv: { WTS_SERVER: server },
     });
   }
