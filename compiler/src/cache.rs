@@ -23,7 +23,7 @@ use crate::compiler::Made;
 use crate::source::Res;
 
 /// What changes when what is kept changes its form.
-const FORM: &str = "v1";
+pub(crate) const FORM: &str = "v1";
 const FOLDER: &str = ".wts-cache";
 
 /// The hash of [bytes], SHA-256 (FIPS 180-4).
@@ -111,14 +111,14 @@ fn logs() -> bool {
     from_environment("WTSC_CACHE_LOG").is_some()
 }
 
-fn log(what: impl AsRef<str>) {
+pub(crate) fn log(what: impl AsRef<str>) {
     if logs() {
         eprintln!("cache: {}", what.as_ref());
     }
 }
 
 /// How much the cache may hold: WTSC_CACHE_SIZE, bytes or with K, M, G after them.
-fn most() -> u64 {
+pub(crate) fn most() -> u64 {
     let said = from_environment("WTSC_CACHE_SIZE").and_then(|text| {
         let text = text.trim().to_ascii_uppercase();
         let (number, times) = match text.chars().last()? {
@@ -298,18 +298,17 @@ impl Build {
 }
 
 /// A name that no other process, nor this one, gives a file of tmp/.
-fn unique() -> String {
+pub(crate) fn unique() -> String {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
     format!("{}-{now}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
-/// The builds of [root] and how much each holds, the one used longest ago first.
+/// The builds of [root], and the runs of wasm-opt (opt.rs), and how much each holds, the one used longest ago first.
 fn builds(root: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
-    let mut all: Vec<_> = std::fs::read_dir(root.join("build"))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let mut all: Vec<_> = ["build", "opt"]
+        .iter()
+        .flat_map(|part| std::fs::read_dir(root.join(part)).into_iter().flatten().flatten())
         .map(|e| {
             let used = e.path().join("used");
             let when = std::fs::metadata(&used).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
@@ -323,7 +322,7 @@ fn builds(root: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
 
 /// Takes away the builds used longest ago, but [newest], until what is left holds no more than [most]; and what writers that
 /// stopped left in tmp/.
-fn trim(root: &Path, most: u64, newest: &Path) {
+pub(crate) fn trim(root: &Path, most: u64, newest: &Path) {
     let all = builds(root);
     let mut held: u64 = all.iter().map(|b| b.2).sum();
     for (path, _, size) in all {
@@ -358,8 +357,9 @@ pub fn clean(folder_given: Option<&str>) -> Res<String> {
     }
     let all = builds(&root.join(FORM));
     let size: u64 = all.iter().map(|b| b.2).sum();
+    let runs = all.iter().filter(|b| b.0.parent().is_some_and(|p| p.ends_with("opt"))).count();
     std::fs::remove_dir_all(&gone).map_err(|e| format!("{}: {e}", gone.display()))?;
-    Ok(format!("{}: taken away, {} builds, {} bytes", gone.display(), all.len(), size))
+    Ok(format!("{}: taken away, {} builds, {runs} runs of wasm-opt, {} bytes", gone.display(), all.len() - runs, size))
 }
 
 #[cfg(test)]

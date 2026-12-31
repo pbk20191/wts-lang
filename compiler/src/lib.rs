@@ -49,6 +49,8 @@ pub mod module;
 pub mod named;
 pub mod narrow;
 pub mod nulls;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod opt;
 pub mod outside;
 pub mod places;
 pub mod segments;
