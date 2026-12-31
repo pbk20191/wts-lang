@@ -49,6 +49,25 @@ impl<'a> Source<'a> {
         format!("{file}:{line}:{column}")
     }
 
+    /// Where in the text the place at the front of a refusal is (`file:line:col: ..`, as [place] writes it).
+    pub fn offset_of(&self, refusal: &str) -> Option<u32> {
+        let (place, _) = refusal.split_once(": ")?;
+        let mut parts = place.rsplitn(3, ':');
+        let (column, line, file) = (parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?, parts.next()?);
+        let index = self.files.iter().position(|f| f.0 == file)?;
+        let start = self.files[index].1;
+        let lines = self.lines.get_or_init(|| self.text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32).collect());
+        let above = lines.partition_point(|&n| (n as usize) < start);
+        let line_start = if line <= 1 { start } else { *lines.get(above + line - 2)? as usize + 1 };
+        let mut units = 0;
+        let at = self.text.get(line_start..)?.char_indices().find(|(_, c)| {
+            let here = units + 1 >= column;
+            units += c.len_utf16();
+            here
+        });
+        Some(at.map_or(self.text.len(), |(i, _)| line_start + i) as u32)
+    }
+
     /// The line before an instruction that Binaryen makes a source map from: `;;@ file:line:column`, the column from 0.
     /// Binaryen reads the file up to the first colon, so it is written from the working folder, without a drive.
     pub fn mark(&self, at: Span) -> String {

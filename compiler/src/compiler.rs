@@ -3,6 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Function, MethodDefinition, Program, TSIndexSignature};
@@ -272,6 +274,13 @@ pub struct Compiler<'a> {
     pub inferred: HashMap<(u32, String), Vec<Option<Type>>>,
     /// What is wrong in the functions that were written so far.
     pub errors: Vec<String>,
+    /// A function that failed is read again, each statement that is refused told and passed over (statements.rs, statement_kept).
+    pub recovering: bool,
+    /// In the function being read again: what a refused statement declared or assigned to.
+    pub poisoned: HashSet<&'a str>,
+    /// Where something was found wrong before anything was translated (sound.rs, fields.rs, enums.rs): what the translation finds
+    /// wrong in the same function or method is not told, as it may be the same thing again.
+    pub early: Vec<Span>,
     /// What the type parameters stand for here.
     pub env: Env<'a>,
     /// All copies of generics are found: no new one is made.
@@ -374,35 +383,50 @@ pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool
     let allocator = Allocator::default();
     let loaded = Loaded::new(&allocator, entries, modules)?;
     let mut generics = true;
+    let told_all = TELL_ALL.swap(true, Relaxed);
     let made = with_loaded(&loaded, modules, export_all, |compiler| {
         compiler.places = places;
         before(compiler);
         let module = compiler.module(&shown(entries));
         after(compiler);
-        let module = compiler.number_sites(module?);
         generics = compiler.has_generics();
+        let module = compiler.number_sites(module?);
         Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
-    })?;
-    check_unbuilt(&loaded, modules, export_all, generics)?;
-    Ok(made)
+    });
+    // also where the build failed: what else is wrong is told with it
+    let mut told = Told::default();
+    if let Err(e) = &made {
+        told.add(e, None);
+    }
+    check_unbuilt(&loaded, modules, export_all, generics, &mut told);
+    TELL_ALL.store(told_all, Relaxed);
+    told.result()?;
+    made
 }
 
+/// A build (wtsc build, wtsc lsp-worker): a function that fails is read again for all that is wrong in it (Compiler::unit). The tools
+/// that read a source for something else (wtsc nulls, closures, vobject ..) read it as before.
+pub static TELL_ALL: AtomicBool = AtomicBool::new(false);
+
 /// The readings of [check_unbuilt] that make a copy of each generic for its check (generics.rs, check_copies).
-pub static CHECK_COPIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static CHECK_COPIES: AtomicBool = AtomicBool::new(false);
 
 /// What the build does not translate is read all the same, and refused where it is wrong, as TypeScript reads it all: the body of
 /// a generic, in a copy of its own whose types are what the parameters extend (`unknown` where they extend nothing); and the side
 /// of a condition of the build (`$wts.feature.x`, `When<"define.NAME", T>`) that it does not take, in a reading with that feature or
-/// bool the other way, one at a time. What these readings make is thrown away: the module is that of the build alone.
+/// bool the other way, one at a time. What these readings make is thrown away: the module is that of the build alone. What each finds
+/// wrong is added to [told], where no other reading told of that place.
 /// [generics]: the files have a generic that is not a method, which the reading for the check of generics makes a copy of (a
 /// reading without one would read what the build did, as the build did).
-pub fn check_unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, generics: bool) -> Res<()> {
+pub fn check_unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, generics: bool, told: &mut Told) {
     let read = || with_loaded(loaded, modules, export_all, |compiler| compiler.module("").map(|_| ()));
     if generics {
         CHECK_COPIES.store(true, std::sync::atomic::Ordering::Relaxed);
         let copies = read();
         CHECK_COPIES.store(false, std::sync::atomic::Ordering::Relaxed);
-        copies?;
+        if let Err(e) = copies {
+            told.add(&e, None);
+        }
     }
     let mut done = std::collections::BTreeSet::new();
     while let Some(part) = crate::features::all_asked().into_iter().find(|p| !done.contains(p)) {
@@ -411,9 +435,69 @@ pub fn check_unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, g
         crate::features::read_as(Some((features, bools)));
         let other = read();
         crate::features::read_as(None);
-        other.map_err(|e| format!("{e} (with {how}: a side that this build does not take)"))?;
+        if let Err(e) = other {
+            told.add(&e, Some(&format!(" (with {how}: a side that this build does not take)")));
+        }
     }
-    Ok(())
+}
+
+/// What the readings of one build found wrong, each place once, in the order they found it.
+#[derive(Default)]
+pub struct Told {
+    said: Vec<String>,
+    places: HashSet<String>,
+    /// Those that were not shown, of a reading that found more than it shows (Compiler::all_told).
+    hidden: usize,
+}
+
+impl Told {
+    /// What a reading refused with: a refusal a line, a line without a place belonging to the one before it; [after] is put after
+    /// each.
+    pub fn add(&mut self, text: &str, after: Option<&str>) {
+        let mut each: Vec<(Option<&str>, String)> = Vec::new();
+        for line in text.lines() {
+            if let Some(n) = line.strip_prefix("and ").and_then(|n| n.strip_suffix(" more")).and_then(|n| n.parse::<usize>().ok()) {
+                self.hidden += n;
+                continue;
+            }
+            match (place_of(line), each.last_mut()) {
+                (None, Some(last)) => last.1 += &format!("\n{line}"),
+                (place, _) => each.push((place, line.to_string())),
+            }
+        }
+        for (place, mut one) in each {
+            if place.is_some_and(|p| !self.places.insert(p.to_string())) || self.said.contains(&one) {
+                continue;
+            }
+            one += after.unwrap_or_default();
+            self.said.push(one);
+        }
+    }
+
+    pub fn result(mut self) -> Res<()> {
+        if self.said.is_empty() {
+            return Ok(());
+        }
+        let more = self.said.len().saturating_sub(MOST) + self.hidden;
+        self.said.truncate(MOST);
+        let mut text = self.said.join("\n");
+        if more > 0 {
+            text += &format!("\nand {more} more");
+        }
+        Err(text)
+    }
+}
+
+/// How many refusals are told at most: those after them are counted.
+const MOST: usize = 20;
+
+/// `file:line:col` of a refusal (source.rs), where it has one.
+fn place_of(line: &str) -> Option<&str> {
+    line.match_indices(": ").map(|(end, _)| &line[..end]).find(|place| {
+        let mut parts = place.rsplitn(3, ':');
+        let (column, row) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        parts.next().is_some() && !column.is_empty() && !row.is_empty() && column.bytes().chain(row.bytes()).all(|b| b.is_ascii_digit())
+    })
 }
 
 /// Every file that goes into the module of [entries].
@@ -521,6 +605,9 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         aliases: crate::alias::Aliases::default(),
         inferred: HashMap::new(),
         errors: Vec::new(),
+        recovering: false,
+        poisoned: HashSet::new(),
+        early: Vec::new(),
         env: Env::default(),
         sealed: false,
         constraints: Vec::new(),
@@ -567,35 +654,42 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         module: crate::module::Module::default(),
     };
     let done = up_to_classes(&mut compiler, loaded, modules).and_then(|()| then(&mut compiler));
+    // what was found wrong before anything was translated, where what was made of the classes did not tell it (a tool of its own)
+    let done = match done {
+        _ if compiler.errors.is_empty() => done,
+        Ok(_) => compiler.all_told().and(done),
+        Err(message) => Err(compiler.or_told(|_| Err(message)).err().unwrap_or_default()),
+    };
     (done, compiler.missing)
 }
 
+/// Up to the classes. What the reading of the text alone finds wrong (sound.rs, fields.rs, enums.rs) is all told, each in its own
+/// function, and the build goes on to find what else is; what is wrong with the declarations themselves stops it there.
 fn up_to_classes(compiler: &mut Compiler, loaded: &Loaded, modules: &ModuleTable) -> Res<()> {
     compiler.sound = loaded.sound.get_or_init(|| Rc::new(crate::sound::scan(loaded.programs()))).clone();
-    if let Some((at, message)) = compiler.sound.errors.first().cloned() {
-        return compiler.fail(at, message);
+    let sound = compiler.sound.clone();
+    compiler.found_early(&sound.errors);
+    // a declaration with the compiler's own name is not read on
+    if sound.errors.iter().any(|e| e.1.ends_with(crate::sound::RESERVED)) {
+        return compiler.all_told();
     }
-    compiler.name_all()?;
-    compiler.find_copies()?;
-    compiler.declare_all()?;
+    compiler.or_told(|c| c.name_all())?;
+    compiler.or_told(|c| c.find_copies())?;
+    compiler.or_told(|c| c.declare_all())?;
     // after the types of the fields, which say more of a field that is wrong
-    if let Some((at, message)) = loaded.fields.get_or_init(|| crate::fields::scan(loaded.programs())).first().cloned() {
-        return compiler.fail(at, message);
-    }
-    if let Some((at, message)) = loaded.enums.get_or_init(|| crate::enums::scan(loaded.programs())).first().cloned() {
-        return compiler.fail(at, message);
-    }
-    compiler.mark_wide()?;
+    compiler.found_early(loaded.fields.get_or_init(|| crate::fields::scan(loaded.programs())));
+    compiler.found_early(loaded.enums.get_or_init(|| crate::enums::scan(loaded.programs())));
+    compiler.or_told(|c| c.mark_wide())?;
     compiler.mark_plain();
-    compiler.check_supers()?;
-    compiler.mark_shared(&modules.2)?;
-    compiler.link_classes()?;
-    compiler.check_access_below()?;
+    compiler.or_told(|c| c.check_supers())?;
+    compiler.or_told(|c| c.mark_shared(&modules.2))?;
+    compiler.or_told(|c| c.link_classes())?;
+    compiler.or_told(|c| c.check_access_below())?;
     compiler.linked = true;
     for c in std::mem::take(&mut compiler.constraints) {
-        compiler.check_constraint_now(&c)?;
+        compiler.or_told(|compiler| compiler.check_constraint_now(&c))?;
     }
-    compiler.check_foreign()?;
+    compiler.or_told(|c| c.check_foreign())?;
     compiler.mark_untaken();
     Ok(())
 }
@@ -620,21 +714,118 @@ impl<'a> Compiler<'a> {
         match done {
             Ok(done) => Some(done),
             Err(message) => {
-                if !self.errors.contains(&message) {
+                if !self.errors.contains(&message) && !self.is_twin(&message) {
                     self.errors.push(message);
                 }
-                self.frames.clear();
-                self.guards.clear();
-                self.awaiting.clear();
-                self.module.caught.clear();
+                self.reset();
                 None
+            }
+        }
+    }
+
+    /// What is left of a function that failed: gone.
+    fn reset(&mut self) {
+        self.frames.clear();
+        self.guards.clear();
+        self.awaiting.clear();
+        self.module.caught.clear();
+    }
+
+    /// One function, method or constructor whose declaration is at [at], read by [read]; what is wrong in it is kept, and None.
+    /// Where it fails, it is read again with each statement that is refused told and passed over, so that all that is wrong in it is
+    /// told at once, what was met first first. Where something was found wrong in it before anything was translated, it is read so
+    /// from the start, and what its statements that have that in them are refused for is not told: it may be the same thing again.
+    pub fn unit<T>(&mut self, at: Span, mut read: impl FnMut(&mut Self) -> Res<T>) -> Option<T> {
+        if self.is_early(at) {
+            let recovering = std::mem::replace(&mut self.recovering, true);
+            let done = read(self);
+            self.recovering = recovering;
+            // where the function itself is refused (not one of its statements), what was found before stands for it
+            return done.map_err(|_| self.reset()).ok();
+        }
+        let (mark, guards, awaiting, missing) = (self.errors.len(), self.guards.clone(), self.awaiting.clone(), self.missing.len());
+        let first = match read(self) {
+            // a copy of a class that was missing: the files are read again with it, and what is wrong is found then
+            Err(first) if TELL_ALL.load(Relaxed) && self.hints.is_none() && !self.recovering && self.missing.len() == missing && !self.is_twin(&first) => first,
+            done => return self.keep(done),
+        };
+        self.keep::<()>(Err(first.clone()));
+        (self.guards, self.awaiting, self.recovering) = (guards, awaiting, true);
+        let again = read(self);
+        self.recovering = false;
+        // what reading again finds missing is not asked for: the copies, and so the module, are those of the build as it was
+        self.missing.truncate(missing);
+        self.keep(again);
+        // what was met first stays first, also where reading again says it another way
+        let more: Vec<_> = self.errors.drain(mark..).filter(|e| *e != first).collect();
+        self.errors.push(first);
+        self.errors.extend(more);
+        None
+    }
+
+    /// Something was found wrong in the text at [at] before anything was translated.
+    pub fn is_early(&self, at: Span) -> bool {
+        !self.early.is_empty() && at.end > at.start && self.early.iter().any(|e| at.start <= e.start && e.start < at.end)
+    }
+
+    /// A refusal of a declaration (a function, a member of a class, a statement of the top) in which something was found wrong before
+    /// anything was translated: it may be the same thing again, said another way (`next: P = null`, and then the null of its value).
+    fn is_twin(&self, refusal: &str) -> bool {
+        if self.early.is_empty() {
+            return false;
+        }
+        let Some(at) = self.src.offset_of(refusal).and_then(|at| self.declaration_of(at)) else { return false };
+        self.early.iter().any(|e| at.start <= e.start && e.start < at.end)
+    }
+
+    /// The declaration that the place [at] is in: a member of a class, or a statement of the top of its file.
+    fn declaration_of(&self, at: u32) -> Option<Span> {
+        use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind, Statement};
+        use oxc_span::GetSpan;
+        let within = |s: Span| s.start <= at && at < s.end;
+        let top = self.files.iter().flat_map(|f| f.program.body.iter()).find(|s| within(s.span()))?;
+        let class = match top {
+            Statement::ClassDeclaration(c) => Some(c),
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::ClassDeclaration(c) => Some(c),
+                _ => None,
+            },
+            Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                ExportDefaultDeclarationKind::ClassDeclaration(c) => Some(c),
+                _ => None,
+            },
+            _ => None,
+        };
+        Some(class.and_then(|c| c.body.body.iter().map(|m| m.span()).find(|s| within(*s))).unwrap_or(top.span()))
+    }
+
+    /// What the reading of the text found wrong before anything is translated: told, and kept where it is (Compiler::unit).
+    fn found_early(&mut self, found: &[(Span, String)]) {
+        for (at, message) in found {
+            let told = format!("{}: {message}", self.src.place(*at));
+            if !self.errors.contains(&told) {
+                self.errors.push(told);
+                self.early.push(*at);
+            }
+        }
+    }
+
+    /// A step that stops the build where it fails: then what is wrong, with what was found before it.
+    fn or_told(&mut self, step: impl FnOnce(&mut Self) -> Res<()>) -> Res<()> {
+        match step(self) {
+            Ok(()) => Ok(()),
+            Err(message) if self.errors.is_empty() => Err(message),
+            Err(message) => {
+                if !self.errors.contains(&message) && !self.is_twin(&message) {
+                    self.errors.push(message);
+                }
+                self.all_told()
             }
         }
     }
 
     /// All that is wrong, one a line, in the order it was met.
     pub fn all_told(&mut self) -> Res<()> {
-        const MOST: usize = 20;
         if self.errors.is_empty() {
             return Ok(());
         }

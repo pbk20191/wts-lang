@@ -35,15 +35,31 @@ impl<'a> Compiler<'a> {
     }
 
     /// The lines of such variables. They come after the tables of methods, which they name.
+    /// What is wrong with one is kept, and the next is written; one that is refused is taken as written, so that what names it is
+    /// not refused for that again.
     pub fn full_globals(&mut self, out: &mut Vec<String>) -> Res<()> {
+        let mut refused = false;
         for g in self.globals.clone() {
             if !self.starts_full(&g) || self.foreign.globals.contains_key(&g.name) {
                 continue;
             }
-            let init = g.init.expect("starts full");
-            let v = self.at_the_top(init, &g.ty, &HashMap::new())?;
-            let ty = self.types.wasm(&g.ty);
-            out.push(if g.constant { format!("(global ${} {ty} {})", g.name, v.0) } else { format!("(global ${} (mut {ty}) {})", g.name, v.0) });
+            let (init, missing) = (g.init.expect("starts full"), self.missing.len());
+            let line = self.at_the_top(init, &g.ty, &HashMap::new()).map(|v| {
+                let ty = self.types.wasm(&g.ty);
+                if g.constant { format!("(global ${} {ty} {})", g.name, v.0) } else { format!("(global ${} (mut {ty}) {})", g.name, v.0) }
+            });
+            if line.is_err() && self.missing.len() > missing {
+                // a copy of a class that was missing: the files are read again with it (compiler.rs, with_loaded), and in the same order
+                return line.map(|_| ());
+            }
+            let told = self.errors.len();
+            out.extend(self.keep(line));
+            // the first of these that is refused is told before what the classes said (after what was read off the text before them):
+            // so the build has always told it
+            if self.errors.len() > told && !std::mem::replace(&mut refused, true) {
+                let first = self.errors.pop().expect("one was told");
+                self.errors.insert(self.early.len().min(self.errors.len()), first);
+            }
             self.full.insert(g.name.clone());
         }
         Ok(())
