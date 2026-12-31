@@ -62,6 +62,37 @@ lang('bind writes the declarations of a Wasm module: its structs as classes, its
   assert.match(declared, /export let count: i32;/);
 });
 
+/** [bytes] with the names of the fields of each type the other way round, as Binaryen 132 may write them (on Linux). */
+function namesReversed(bytes) {
+  const out = Buffer.from(bytes); let i = 8, turned = 0;
+  const number = () => { let v = 0, s = 0, b; do { b = out[i++]; v |= (b & 127) << s; s += 7; } while (b & 128); return v; };
+  while (i < out.length) {
+    const id = out[i++], end = number() + i;
+    if (id === 0) {
+      const length = number(), name = out.toString('utf8', i, i += length);
+      while (name === 'name' && i < end) {
+        const part = out[i++], stop = number() + i;
+        if (part === 10) for (let types = number(); types > 0; types--) {
+          number(); const count = number(), from = i, all = [];
+          for (let n = 0; n < count; n++) { const start = i; number(); const length = number(); i += length; all.push(Buffer.from(out.subarray(start, i))); }
+          Buffer.concat(all.reverse()).copy(out, from); turned += count > 1;
+        }
+        i = stop;
+      }
+    }
+    i = end;
+  }
+  assert.ok(turned > 0, 'there is a type with two names');
+  return out;
+}
+
+lang('bind: the names of the fields may stand in any order', () => {
+  writeFileSync(at('turned.wasm'), namesReversed(readFileSync(at('m.wasm'))));
+  const r = spawnSync(BIN, ['bind', at('turned.wasm'), '--module', 'm', '-o', at(`turned.d${SUBSET_EXT}`)], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(at(`turned.d${SUBSET_EXT}`), 'utf8').replaceAll('turned.wasm', 'm.wasm'), declared);
+});
+
 lang('the types are those of the binary: the two modules linked by the host, and merged, with no cast between them', () => {
   const m = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(at('m.wasm')), STRINGS)).exports;
   const args = [`--wasm=m=${at('m.wasm')}`];

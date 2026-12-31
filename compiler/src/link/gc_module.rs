@@ -71,6 +71,14 @@ impl<'a> GcModule<'a> {
                         for name in names {
                             m.read_names(name.map_err(text)?).map_err(text)?;
                         }
+                        for (ty, fields) in crate::foreign::field_names(section.data()) {
+                            let mut names = NameMap::new();
+                            for (field, name) in fields {
+                                m.fields.insert((ty, name), field);
+                                names.append(field, name);
+                            }
+                            m.field_names.append(ty, &names);
+                        }
                     }
                 }
                 _ => {}
@@ -87,18 +95,6 @@ impl<'a> GcModule<'a> {
                     self.ids.insert(n.name, n.index);
                     self.names.insert(n.index, n.name);
                     self.type_names.append(n.index, n.name);
-                }
-            }
-            Name::Field(types) => {
-                for ty in types {
-                    let ty = ty?;
-                    let mut fields = NameMap::new();
-                    for n in ty.names {
-                        let n = n?;
-                        self.fields.insert((ty.index, n.name), n.index);
-                        fields.append(n.index, n.name);
-                    }
-                    self.field_names.append(ty.index, &fields);
                 }
             }
             _ => {}

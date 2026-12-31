@@ -62,6 +62,51 @@ fn word(name: &str) -> String {
     out
 }
 
+/// The names of the fields in the section "name", those of a type in their order. wasmparser stops where they do not stand so, and Binaryen
+/// 132 writes them as they lie in a hash map: in another order on Linux. What cannot be read is left out: they are names.
+pub fn field_names(section: &[u8]) -> Vec<(u32, Vec<(u32, &str)>)> {
+    fn number(bytes: &mut &[u8]) -> Option<u32> {
+        let (mut value, mut shift) = (0, 0);
+        loop {
+            let (&byte, rest) = bytes.split_first()?;
+            *bytes = rest;
+            value |= u32::from(byte & 0x7f).checked_shl(shift)?;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+    }
+    fn part<'b>(bytes: &mut &'b [u8]) -> Option<&'b [u8]> {
+        let length = number(bytes)? as usize;
+        let (part, rest) = bytes.split_at_checked(length)?;
+        *bytes = rest;
+        Some(part)
+    }
+    fn fields<'b>(bytes: &mut &'b [u8], out: &mut Vec<(u32, Vec<(u32, &'b str)>)>) -> Option<()> {
+        for _ in 0..number(bytes)? {
+            let ty = number(bytes)?;
+            let mut names = Vec::new();
+            for _ in 0..number(bytes)? {
+                names.push((number(bytes)?, std::str::from_utf8(part(bytes)?).ok()?));
+            }
+            names.sort_unstable();
+            out.push((ty, names));
+        }
+        Some(())
+    }
+    const FIELDS: u8 = 10;
+    let (mut rest, mut out) = (section, Vec::new());
+    while let Some((&id, after)) = rest.split_first() {
+        rest = after;
+        let Some(mut inside) = part(&mut rest) else { break };
+        if id == FIELDS {
+            fields(&mut inside, &mut out);
+        }
+    }
+    out
+}
+
 fn abstract_name(ty: AbstractHeapType) -> &'static str {
     match ty {
         AbstractHeapType::Func => "func",
@@ -132,16 +177,12 @@ impl Binary {
                                         named.insert(n.index, word(n.name));
                                     }
                                 }
-                                Name::Field(types) => {
-                                    for ty in types {
-                                        let ty = ty.map_err(text)?;
-                                        for n in ty.names {
-                                            let n = n.map_err(text)?;
-                                            b.fields.insert((ty.index, n.index), word(n.name));
-                                        }
-                                    }
-                                }
                                 _ => {}
+                            }
+                        }
+                        for (ty, fields) in field_names(section.data()) {
+                            for (field, name) in fields {
+                                b.fields.insert((ty, field), word(name));
                             }
                         }
                     }

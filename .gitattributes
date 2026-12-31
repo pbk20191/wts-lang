@@ -1,0 +1,2 @@
+# the compiler writes LF, and tests hold files against what it writes
+* text=auto eol=lf

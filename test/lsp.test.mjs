@@ -32,7 +32,7 @@ function server(args = []) {
     const look = () => { const i = got.findIndex(is); if (i < 0) return false; clearTimeout(timer); done(got.splice(i, 1)[0]); return true; };
     if (!look()) waiting.push(look);
   });
-  const told = (uri) => next((m) => m.method === 'textDocument/publishDiagnostics' && m.params.uri === uri).then((m) => m.params.diagnostics);
+  const told = (uri) => next((m) => m.method === 'textDocument/publishDiagnostics' && decodeURIComponent(m.params.uri) === decodeURIComponent(uri)).then((m) => m.params.diagnostics);
   const closed = new Promise((done) => child.on('exit', done));
   return { send, next, told, closed, kill: () => child.kill() };
 }
