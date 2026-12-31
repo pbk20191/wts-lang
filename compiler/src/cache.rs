@@ -359,8 +359,13 @@ pub(crate) fn trim(root: &Path, most: u64, newest: &Path) {
 pub fn clean(folder_given: Option<&str>) -> Res<String> {
     let base = std::path::absolute(folder_given.unwrap_or(".")).map_err(|e| e.to_string())?;
     let Some(root) = folder(&base) else { return Ok("the cache is off (WTSC_CACHE=off): nothing to take away".into()) };
+    clean_in(&root)
+}
+
+/// The builds kept in [root] (a `.wts-cache/`) taken away, and what is said of it.
+pub fn clean_in(root: &Path) -> Res<String> {
     // a folder of its own is taken away; one that WTSC_CACHE says may hold other things: only what is ours
-    let gone = if root.file_name().is_some_and(|n| n == FOLDER) { root.clone() } else { root.join(FORM) };
+    let gone = if root.file_name().is_some_and(|n| n == FOLDER) { root.to_path_buf() } else { root.join(FORM) };
     if !gone.exists() {
         return Ok(format!("{}: no cache", gone.display()));
     }

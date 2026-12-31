@@ -52,6 +52,11 @@ pub struct Modules {
     pub codes: String,
     pub names: String,
     pub meta: String,
+    pub joining: Joining,
+}
+
+/// What joining the modules has to know of the build that made them.
+pub struct Joining {
     places: bool,
     /// Where the runs of wasm-opt are kept, and the binaries.
     kept: Option<PathBuf>,
@@ -192,15 +197,15 @@ pub fn build(sources: &[PathBuf], table: &ModuleTable, way: Way, passes: Option<
         }
     }
     codes.retain(|c| !c.is_empty());
-    Ok(Modules { modules, codes: format!("[\n{}\n]\n", codes.join(",\n")), names, meta, places: way.places, kept })
+    Ok(Modules { modules, codes: format!("[\n{}\n]\n", codes.join(",\n")), names, meta, joining: Joining { places: way.places, kept } })
 }
 
-impl Modules {
+impl Joining {
     /// The modules joined into one by wasm-merge; [passes]: what wasm-opt does to it, which sees the program whole.
-    pub fn joined(&self, passes: Option<&[&str]>, tools: &Tools) -> Result<Vec<u8>, String> {
+    pub fn join(&self, modules: &[(String, Vec<u8>)], passes: Option<&[&str]>, tools: &Tools) -> Result<Vec<u8>, String> {
         let aside = Aside::new(self.kept.as_deref())?;
         let mut from: Vec<OsString> = Vec::new();
-        for (i, (name, bytes)) in self.modules.iter().enumerate() {
+        for (i, (name, bytes)) in modules.iter().enumerate() {
             let file = aside.file(&format!("in-{i}.wasm"));
             write(&file, bytes)?;
             from.extend([file.into_os_string(), name.into()]);

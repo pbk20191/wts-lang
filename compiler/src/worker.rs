@@ -21,9 +21,9 @@ pub struct Build {
 }
 
 /// The files given, from the root. That each is there is said here: TypeScript would say it in more words.
-pub fn sources(files: &[String]) -> Result<Vec<PathBuf>, String> {
+pub fn sources(files: &[impl AsRef<Path>]) -> Result<Vec<PathBuf>, String> {
     let told = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-    files.iter().map(Path::new).map(|f| vfs::check(f).map_err(|e| told(f, e)).and_then(|()| vfs::absolute(f).map_err(|e| told(f, e)))).collect()
+    files.iter().map(AsRef::as_ref).map(|f| vfs::check(f).map_err(|e| told(f, e)).and_then(|()| vfs::absolute(f).map_err(|e| told(f, e)))).collect()
 }
 
 /// The answer to [asked].

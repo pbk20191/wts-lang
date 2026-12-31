@@ -47,12 +47,37 @@ pub const BUILT_IN: &[&str] = &[
 
 const NOT_TOGETHER: &[(&str, &str)] = &[("exceptions", "exceptionsLegacy"), ("jsString", "jsStringImports")];
 
-#[derive(Clone, Debug)]
+/// What `$wts.define.NAME` is.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Define {
     Bool(bool),
     I32(i32),
     F64(f64),
     Text(String),
+}
+
+impl From<bool> for Define {
+    fn from(value: bool) -> Define {
+        Define::Bool(value)
+    }
+}
+
+impl From<i32> for Define {
+    fn from(value: i32) -> Define {
+        Define::I32(value)
+    }
+}
+
+impl From<f64> for Define {
+    fn from(value: f64) -> Define {
+        Define::F64(value)
+    }
+}
+
+impl From<&str> for Define {
+    fn from(value: &str) -> Define {
+        Define::Text(value.into())
+    }
 }
 
 /// The features and the bools of `--define` that a reading of the sides the build does not take has in place of the build's
@@ -228,13 +253,19 @@ pub fn read_define(into: &mut Vec<(String, Define)>, text: &str) -> Result<(), S
     Ok(())
 }
 
-/// The features and settings of the builds of this thread from here on.
-pub fn set(mut features: Vec<&'static str>, defines: Vec<(String, Define)>) -> Result<(), String> {
+/// Whether `features` may be named together.
+pub fn together(features: &[&str]) -> Result<(), String> {
     for (a, b) in NOT_TOGETHER {
         if features.contains(a) && features.contains(b) {
             return Err(format!("--features: {a} and {b} are two forms of one thing: one of them"));
         }
     }
+    Ok(())
+}
+
+/// The features and settings of the builds of this thread from here on.
+pub fn set(mut features: Vec<&'static str>, defines: Vec<(String, Define)>) -> Result<(), String> {
+    together(&features)?;
     features.sort_unstable();
     setting::change(|s| (s.features, s.defines) = (features, defines));
     Ok(())
@@ -382,7 +413,7 @@ impl<'a> Compiler<'a> {
         Ok(found)
     }
 
-    /// [what] is in the build only with one of [features].
+    /// [what] is in the build only with one of `features`.
     pub fn needs_feature(&self, features: &[&str], what: &str, at: Span) -> Res<()> {
         if features.iter().any(|f| on(f)) {
             return Ok(());

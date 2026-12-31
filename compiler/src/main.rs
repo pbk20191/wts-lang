@@ -316,7 +316,7 @@ fn by_modules(args: Arguments) -> Result<(), String> {
         }
         return write(&to.join("modules.json").to_string_lossy(), serde_json::json!({ "version": 1, "modules": listed }).to_string() + "\n");
     }
-    let bytes = made.joined(whole, &tools)?;
+    let bytes = made.joining.join(&made.modules, whole, &tools)?;
     if out.ends_with(".wat") { by_modules::text_of(&bytes, &out, &tools) } else { write(&out, bytes) }
 }
 

@@ -1,5 +1,6 @@
 //! What this build of wtsc is, for the keys of its cache of builds (src/cache.rs): a hash of its sources, of the crates it is made of
-//! and of how it is built. A compiler that differs in any of these finds none of what another one kept.
+//! and of how it is built. A compiler that differs in any of these finds none of what another one kept. And the folder std of the
+//! language (../lang/std), as texts, for a program that has the library and no folder (src/standard.rs).
 
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -17,7 +18,22 @@ fn add(hasher: &mut std::hash::DefaultHasher, path: &Path) {
     }
 }
 
+fn standard() {
+    let folder = Path::new("../lang/std");
+    println!("cargo:rerun-if-changed={}", folder.display());
+    let mut all: Vec<_> = std::fs::read_dir(folder).expect("../lang/std").flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    all.sort();
+    let mut out = String::from("pub const FILES: &[(&str, &str)] = &[\n");
+    for path in all {
+        let name = path.file_name().expect("a file").to_string_lossy();
+        out += &format!("    ({name:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../lang/std/{name}\"))),\n");
+    }
+    out += "];\n";
+    std::fs::write(Path::new(&std::env::var("OUT_DIR").expect("cargo says it")).join("standard.rs"), out).expect("OUT_DIR");
+}
+
 fn main() {
+    standard();
     let mut hasher = std::hash::DefaultHasher::new();
     add(&mut hasher, Path::new("src"));
     for file in ["Cargo.toml", "Cargo.lock", "build.rs"] {

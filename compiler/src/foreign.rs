@@ -123,11 +123,15 @@ fn abstract_name(ty: AbstractHeapType) -> &'static str {
 
 impl Binary {
     pub fn read(module: &str, path: &std::path::Path) -> Result<Self, String> {
-        let bytes = crate::vfs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Binary::of(module, path, &crate::vfs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
+    }
+
+    /// [bytes], which are shown as [path] where something is wrong with them.
+    pub fn of(module: &str, path: &std::path::Path, bytes: &[u8]) -> Result<Self, String> {
         let text = |e: wasmparser::BinaryReaderError| format!("{}: {e}", path.display());
         let mut b = Binary { module: module.into(), path: path.display().to_string(), types: Vec::new(), groups: Vec::new(), names: Vec::new(), by_name: HashMap::default(), fields: HashMap::default(), functions: Vec::new(), globals: Vec::new() };
         let (mut functions, mut globals, mut exports, mut named) = (Vec::new(), Vec::new(), Vec::new(), HashMap::default());
-        for payload in Parser::new(0).parse_all(&bytes) {
+        for payload in Parser::new(0).parse_all(bytes) {
             match payload.map_err(text)? {
                 Payload::TypeSection(section) => {
                     for group in section {
