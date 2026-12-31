@@ -39,6 +39,8 @@ wtsc build <source.EXT..> [-o out.wat] [--export-all] [--reporter]       the sam
 wtsc build --modules <source.EXT..> -o <out/ | a.wasm | a.wat>               each folder of the program a module of its own, built and kept by
                                                                            itself: to a folder, the binaries and modules.json (the order to
                                                                            load them in); else joined by wasm-merge (env WASM_MERGE)
+    [--export-all]: what each module writes, by the names of a build of the whole; [--preset dev]: each module through wasm-opt and the
+    cache of wtsc opt; [--preset release]: the modules joined, then through wasm-opt
 wtsc files <source.EXT..> [--graph]                                        every file that goes into it, a line each; --graph: and under
                                                                            each, what it imports
 wtsc cache clean [folder]                                                  the builds that were kept, taken away: .wts-cache/ of the folder
@@ -339,10 +341,13 @@ fn wasm_merge() -> PathBuf {
 /// itself; the modules are joined by wasm-merge (units.rs). A module that is found in the cache is not translated again.
 fn by_modules(args: Arguments) -> Result<(), String> {
     use std::collections::{HashMap, HashSet};
-    if args.export_all {
-        return Err("--export-all and --modules: not together (yet)".into());
-    }
     let Some(out) = args.out.clone() else { return Err(format!("--modules writes a binary: -o a.wasm (or a.wat)\n{}", usage())) };
+    let to_folder = out.ends_with('/') || out.ends_with('\\') || Path::new(&out).is_dir();
+    // --preset dev: each module by itself, through the cache of wtsc opt; release: the program joined, which it has to see whole
+    let preset = args.preset.as_deref().map(|name| opt::preset(name).map(|passes| (name, passes))).transpose()?;
+    if matches!(preset, Some(("release", _))) && to_folder {
+        return Err("--preset release: the program has to be whole for it; -o a.wasm (or a.wat), or --preset dev for each module".into());
+    }
     let sources = sources(&args)?;
     let root = files::normal(sources.first().and_then(|f| f.parent()).ok_or_else(usage)?);
     let graph = compiler::import_graph(&sources, &args.modules)?;
@@ -371,7 +376,7 @@ fn by_modules(args: Arguments) -> Result<(), String> {
         said.extend(parts.iter().map(|u| format!("module {} {}", u.name, u.files.iter().map(|f| cache::relative(&root, f)).collect::<Vec<_>>().join(" "))));
         said.extend(sources.iter().map(|f| format!("entry {}", cache::relative(&root, f))));
         let place = |path: &Path| cache::relative(&root, &files::normal(path));
-        said.push(format!("places {} codes {}", args.places, args.codes.is_some()));
+        said.push(format!("places {} codes {} export-all {}", args.places, args.codes.is_some(), args.export_all));
         said.extend(args.modules.0.iter().map(|(name, path)| format!("import {name} {}", place(path))));
         said.push(format!("reporter {}", args.modules.1));
         said.extend(args.modules.2.iter().map(|path| format!("shared {}", place(path))));
@@ -387,7 +392,7 @@ fn by_modules(args: Arguments) -> Result<(), String> {
                 if let Some(cache) = &cache {
                     cache.watch();
                 }
-                let made = compiler::compile(&unit.files, &args.modules, false, args.places).map_err(|e| format!("{e}\n(in the module {})", unit.name));
+                let made = compiler::compile(&unit.files, &args.modules, args.export_all, args.places).map_err(|e| format!("{e}\n(in the module {})", unit.name));
                 let made = match made {
                     Ok(made) => made,
                     Err(e) => {
@@ -442,22 +447,64 @@ fn by_modules(args: Arguments) -> Result<(), String> {
         }
         Ok(made.into_os_string())
     };
-    let mut joined_from = Vec::new();
-    for pair in merge.chunks(2) {
-        joined_from.push(binary(Path::new(&pair[0]))?);
-        joined_from.push(pair[1].clone());
+    let wasm_opt = args.wasm_opt.clone().or_else(|| from_environment("WASM_OPT")).unwrap_or_else(|| {
+        let beside = tool.with_file_name(if cfg!(windows) { "wasm-opt.exe" } else { "wasm-opt" });
+        if beside.exists() { beside.to_string_lossy().into() } else { "wasm-opt".into() }
+    });
+    let kept = cache::folder(&root);
+    // wasm-opt through the cache of wtsc opt (opt.rs): the same module with the same flags is read back
+    let optimised = |input: &Path, passes: &[&str], output: &Path| -> Result<(), String> {
+        let mut line: Vec<String> = features::binaryen().split_whitespace().map(String::from).collect();
+        line.extend(passes.iter().map(|p| p.to_string()));
+        if args.places {
+            line.push("-g".into());
+        }
+        line.extend([input.to_string_lossy().into(), "-o".into(), output.to_string_lossy().into()]);
+        opt::cached(&wasm_opt, &line, kept.as_deref()).map_err(|code| format!("wasm-opt ended with {code} (on {})", input.display()))
+    };
+    let mut modules: Vec<(Vec<u8>, std::ffi::OsString)> = Vec::new();
+    for (i, pair) in merge.chunks(2).enumerate() {
+        let made = PathBuf::from(binary(Path::new(&pair[0]))?);
+        let bytes = match preset {
+            Some(("dev", passes)) => {
+                let aside = folder.join(format!("opt-{}-{i}.wasm", std::process::id()));
+                let done = optimised(&made, passes, &aside).and_then(|()| read(&aside, |p| std::fs::read(p)));
+                let _ = std::fs::remove_file(&aside);
+                done?
+            }
+            _ => read(&made, |p| std::fs::read(p))?,
+        };
+        modules.push((bytes, pair[1].clone()));
+    }
+    // --export-all: what each module offers is given the program's name, now that all are known (units.rs)
+    if args.export_all {
+        let exports = modules.iter().map(|(bytes, _)| export_names(bytes)).collect::<Result<Vec<_>, _>>()?;
+        let names = units::export_all_names(&exports);
+        for ((bytes, _), names) in modules.iter_mut().zip(names) {
+            *bytes = renamed_exports(bytes, |e| match names.get(e) {
+                Some(name) => Some(name.clone()),
+                None if units::is_export_all_key(e) => None,
+                None => Some(e.to_string()),
+            })?;
+        }
     }
     // -o a folder: the modules as they are, each a binary, and the order to load them in; nothing is joined
-    if out.ends_with('/') || out.ends_with('\\') || Path::new(&out).is_dir() {
+    if to_folder {
         let to = PathBuf::from(&out);
         std::fs::create_dir_all(&to).map_err(|e| format!("{out}: {e}"))?;
         let mut listed = Vec::new();
-        for (i, pair) in joined_from.chunks(2).enumerate() {
+        for (i, (bytes, name)) in modules.iter().enumerate() {
             let file = format!("{i}.wasm");
-            std::fs::copy(&pair[0], to.join(&file)).map_err(|e| format!("{}: {e}", to.join(&file).display()))?;
-            listed.push(serde_json::json!({ "name": pair[1].to_string_lossy(), "file": file }));
+            write(&to.join(&file).to_string_lossy(), bytes)?;
+            listed.push(serde_json::json!({ "name": name.to_string_lossy(), "file": file }));
         }
         return write(&to.join("modules.json").to_string_lossy(), serde_json::json!({ "version": 1, "modules": listed }).to_string() + "\n");
+    }
+    let mut joined_from = Vec::new();
+    for (i, (bytes, name)) in modules.iter().enumerate() {
+        let file = folder.join(format!("in-{}-{i}.wasm", std::process::id()));
+        write(&file.to_string_lossy(), bytes)?;
+        joined_from.extend([file.into_os_string(), name.clone()]);
     }
     let joined = folder.join(format!("joined-{}.wasm", std::process::id()));
     let done = run_tool(&tool, |c| {
@@ -466,10 +513,21 @@ fn by_modules(args: Arguments) -> Result<(), String> {
             c.arg("-g");
         }
     });
+    for file in joined_from.iter().step_by(2) {
+        let _ = std::fs::remove_file(file);
+    }
     let bytes = done.and_then(|()| read(&joined, |p| std::fs::read(p)));
     let _ = std::fs::remove_file(&joined);
     // the names by which the modules reached each other are not exports of the program; nothing else is changed
-    let bytes = without_cross_exports(&bytes?)?;
+    let mut bytes = without_cross_exports(&bytes?)?;
+    if let Some(("release", passes)) = preset {
+        let (whole, done) = (folder.join(format!("whole-{}.wasm", std::process::id())), folder.join(format!("release-{}.wasm", std::process::id())));
+        write(&whole.to_string_lossy(), &bytes)?;
+        let made = optimised(&whole, passes, &done).and_then(|()| read(&done, |p| std::fs::read(p)));
+        let _ = std::fs::remove_file(&whole);
+        let _ = std::fs::remove_file(&done);
+        bytes = made?;
+    }
     if !out.ends_with(".wat") {
         return write(&out, bytes);
     }
@@ -484,6 +542,26 @@ fn by_modules(args: Arguments) -> Result<(), String> {
 /// The joined module without the exports by which its modules reached each other (`file#name`): those are no exports of the program.
 /// Nothing else of the binary changes, and no index moves.
 pub fn without_cross_exports(wasm: &[u8]) -> Result<Vec<u8>, String> {
+    renamed_exports(wasm, |e| (!e.contains('#')).then(|| e.to_string()))
+}
+
+/// The names of the exports of [wasm].
+fn export_names(wasm: &[u8]) -> Result<Vec<String>, String> {
+    use wasmparser::{Parser, Payload};
+    let mut out = Vec::new();
+    for payload in Parser::new(0).parse_all(wasm) {
+        if let Payload::ExportSection(reader) = payload.map_err(|e| format!("a module: {e}"))? {
+            for e in reader {
+                out.push(e.map_err(|e| format!("a module: {e}"))?.name.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [wasm] with each export by the name that [name] gives it, or without it (None). Nothing else of the binary changes, and no
+/// index moves.
+fn renamed_exports(wasm: &[u8], name: impl Fn(&str) -> Option<String>) -> Result<Vec<u8>, String> {
     use wasmparser::{Parser, Payload};
     let mut out = wasm_encoder::Module::new();
     for payload in Parser::new(0).parse_all(wasm) {
@@ -492,8 +570,8 @@ pub fn without_cross_exports(wasm: &[u8]) -> Result<Vec<u8>, String> {
                 let mut exports = wasm_encoder::ExportSection::new();
                 for e in reader {
                     let e = e.map_err(|e| format!("the joined module: {e}"))?;
-                    if !e.name.contains('#') {
-                        exports.export(e.name, wasm_encoder::ExportKind::from(e.kind), e.index);
+                    if let Some(to) = name(e.name) {
+                        exports.export(&to, wasm_encoder::ExportKind::from(e.kind), e.index);
                     }
                 }
                 out.section(&exports);
