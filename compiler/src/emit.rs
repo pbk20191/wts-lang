@@ -36,8 +36,10 @@ impl<'a> Compiler<'a> {
         let after_imports = out.len();
         self.global_variables(&mut out)?;
         let mut in_table = Vec::new();
+        // the reading for the check of generics translates their copies alone (compiler.rs, check_unbuilt)
+        let checking = crate::compiler::CHECK_COPIES.load(std::sync::atomic::Ordering::Relaxed);
         for class in self.order.clone() {
-            if self.foreign.classes.contains_key(&class) || self.is_unwritten(class) {
+            if self.foreign.classes.contains_key(&class) || self.is_unwritten(class) || (checking && !self.check_names.contains(&self.classes[class].me.name)) {
                 continue;
             }
             self.env = self.classes[class].env.clone();
@@ -56,7 +58,7 @@ impl<'a> Compiler<'a> {
             let f = &self.functions[next - 1];
             let Some(body) = f.decl.body.as_deref() else { continue };
             let when = self.whens.functions.get(&f.name).copied();
-            if when.is_some_and(|w| !crate::features::on(w)) || (f.exported.is_none() && self.unwritten.contains(&f.name)) {
+            if when.is_some_and(|w| !crate::features::on(w)) || (f.exported.is_none() && self.unwritten.contains(&f.name)) || (checking && !self.check_names.contains(&f.name)) {
                 continue;
             }
             let (name, params, ret) = (format!("${}", f.name), f.params.clone(), f.ret.clone());

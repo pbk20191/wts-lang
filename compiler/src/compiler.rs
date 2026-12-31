@@ -280,6 +280,8 @@ pub struct Compiler<'a> {
     pub constraints: Vec<crate::generics::Constraint<'a>>,
     /// The classes are declared and linked: what implements what, what extends what, is known.
     pub linked: bool,
+    /// The copies made for the check of generics (generics.rs, check_copies): in that reading only they are translated.
+    pub check_names: std::collections::HashSet<Rc<str>>,
     /// The calls through an interface that one function answers (interfaces.rs).
     pub asked_sites: Vec<crate::interfaces::AskedSite>,
     /// Copies of classes that an earlier reading needed, and those that this one does.
@@ -475,6 +477,7 @@ fn one_reading<'a, T>(allocator: &'a Allocator, entries: &[PathBuf], modules: &M
         sealed: false,
         constraints: Vec::new(),
         linked: false,
+        check_names: std::collections::HashSet::new(),
         depth: 0,
         cells,
         splits: HashMap::new(),

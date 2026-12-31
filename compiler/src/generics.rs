@@ -550,7 +550,11 @@ impl<'a> Compiler<'a> {
                 env.insert(p.name.name.as_str(), ty.clone());
                 types.push(Some(ty));
             }
-            self.copy_for(&base, types, template.span())?;
+            let name = match self.copy_for(&base, types, template.span())? {
+                Instance::Class(c) | Instance::Interface(c) => c.name,
+                Instance::Function(f) => self.functions[f].name.clone(),
+            };
+            self.check_names.insert(name);
         }
         Ok(())
     }
