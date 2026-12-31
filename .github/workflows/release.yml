@@ -62,8 +62,16 @@ jobs:
           echo "$PWD/.toolchain/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
           echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
           echo "WASM_OPT=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-opt${{ runner.os == 'Windows' && '.exe' || '' }}" >> "$GITHUB_ENV"
-      # no cache of crates: what is handed out is built from nothing
+      # no cache of crates: what is handed out is built from nothing. For Linux in a system of glibc 2.34, with the same Rust: the C of
+      # mimalloc asks for the glibc whose headers it is built with, and the runner's is newer than most that the archive is for
+      - name: build in AlmaLinux 9
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          docker run --rm -v "$PWD:/w" -v "$(rustc --print sysroot):/rust:ro" -w /w almalinux:9 sh -c \
+            'dnf install -y -q gcc && PATH=/rust/bin:$PATH cargo build --profile dist --locked --target ${{ matrix.target }} --manifest-path compiler/Cargo.toml'
       - name: build
+        if: runner.os != 'Linux'
         timeout-minutes: 15
         run: cargo build --profile dist --locked --target ${{ matrix.target }} --manifest-path compiler/Cargo.toml
         env: { RUSTFLAGS: "${{ matrix.flags }}" }

@@ -17,5 +17,5 @@ The archives of a pull request that touches any of this, or of a run by hand (Ac
 
 On one's own machine: `npm run build:dist`, then `node release/pack.mjs compiler/target/dist/wtsc x86_64-linux` and
 `node release/try.mjs release/out/<archive>`. On Linux `try.mjs` also looks at the glibc
-that the compiler asks for (2.34). A static compiler (`x86_64-unknown-linux-musl`) would run anywhere, but takes 0.23 s for what this one does
+that the compiler asks for (2.34; the workflow builds it in AlmaLinux 9 for that, and one built on a newer system may ask for more). A static compiler (`x86_64-unknown-linux-musl`) would run anywhere, but takes 0.23 s for what this one does
 in 0.14 s: the `memcpy` of musl (measured 2026-12-31).
