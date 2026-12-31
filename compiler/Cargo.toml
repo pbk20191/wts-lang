@@ -29,8 +29,6 @@ incremental = false
 [workspace]
 
 [dependencies]
-# the allocator: the compiler makes and drops many small texts, and with it a build of 37,000 lines takes a third less time
-mimalloc = { version = "0.1", default-features = false }
 oxc_allocator = "0.165.1"
 oxc_ast = "0.165.1"
 oxc_ast_visit = "0.165.1"
@@ -39,7 +37,12 @@ oxc_span = "0.165.1"
 oxc_syntax = "0.165.1"
 wasm-encoder = { version = "=0.263.0", features = ["wasmparser"] }
 wasmparser = "=0.263.0"
-# `wtsc lsp` (src/lsp.rs)
-lsp-server = "0.7"
+# `wtsc lsp` (src/lsp_core.rs; its messages on stdin and stdout, src/lsp.rs)
 lsp-types = "0.97"
 serde_json = "1"
+
+# what the compiler of the browser (../compiler-wasm, wasm32-unknown-unknown) is built without: a disk, processes, threads
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+# the allocator: the compiler makes and drops many small texts, and with it a build of 37,000 lines takes a third less time
+mimalloc = { version = "0.1", default-features = false }
+lsp-server = "0.7"
