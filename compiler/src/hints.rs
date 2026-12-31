@@ -88,19 +88,36 @@ struct Walk<'c, 'a> {
 }
 
 pub fn print(sources: &[PathBuf], modules: &ModuleTable, every: bool) -> Result<(), String> {
+    println!("{}", Value::Array(of(sources, modules, every)));
+    Ok(())
+}
+
+/// What `wtsc hints` prints, as a list.
+pub fn of(sources: &[PathBuf], modules: &ModuleTable, every: bool) -> Vec<Value> {
     let mut out = Vec::new();
     // what is wrong with the file is for `build` to say
     let _ = crate::compiler::with_classes(sources, modules, false, |compiler| {
-        compiler.hints = Some(HashMap::new());
+        if every {
+            compiler.hints = Some(HashMap::new());
+        } else {
+            keep(compiler, sources);
+        }
         let done = compiler.module("");
         out = of_files(compiler, sources, every);
         done
     });
-    println!("{}", Value::Array(out));
-    Ok(())
+    out
 }
 
-fn of_files(compiler: &mut Compiler, sources: &[PathBuf], every: bool) -> Vec<Value> {
+/// Before such a reading: the hints are kept, of [sources] alone.
+pub fn keep(compiler: &mut Compiler, sources: &[PathBuf]) {
+    compiler.hints = Some(HashMap::new());
+    let ends: Vec<u32> = compiler.src.files.iter().skip(1).map(|f| f.1 as u32).chain([compiler.src.text.len() as u32]).collect();
+    compiler.hinted_spans = compiler.files.iter().zip(compiler.src.files.iter().zip(ends)).filter(|(f, _)| sources.contains(&f.path)).map(|(_, ((_, from), to))| (*from as u32, to)).collect();
+}
+
+/// The hints of [sources], of a reading whose module is written with `compiler.hints` there.
+pub fn of_files(compiler: &mut Compiler, sources: &[PathBuf], every: bool) -> Vec<Value> {
     let tops = tops(compiler);
     let programs: Vec<_> = compiler.files.iter().filter(|f| every || sources.contains(&f.path)).map(|f| f.program).collect();
     let mut walk = Walk { compiler, tops, scopes: Vec::new(), classes: Vec::new(), out: Vec::new(), symbols: HashMap::new(), in_type: false, items: None };

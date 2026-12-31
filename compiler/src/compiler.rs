@@ -291,6 +291,8 @@ pub struct Compiler<'a> {
     pub methods_of: HashMap<Rc<str>, Option<ClassId>>,
     /// What the editor is told of: the type of each expression, by where it stands (hints.rs).
     pub hints: Option<HashMap<(u32, u32), Type>>,
+    /// Where the hints are kept: the parts of the text of these files; all where there are none.
+    pub hinted_spans: Vec<(u32, u32)>,
     pub depth: usize,
     pub cells: Rc<Cells>,
     /// What the first part of a constructor hands to the rest.
@@ -364,13 +366,20 @@ pub struct Made {
 }
 
 pub fn compile(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, places: bool) -> Res<Made> {
+    compile_with(entries, modules, export_all, places, |_| {}, |_| {})
+}
+
+/// [compile], with [before] and [after] the module of each reading of the build itself is written (wtsc lsp-worker: the hints).
+pub fn compile_with(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, places: bool, mut before: impl FnMut(&mut Compiler), mut after: impl FnMut(&mut Compiler)) -> Res<Made> {
     let allocator = Allocator::default();
     let loaded = Loaded::new(&allocator, entries, modules)?;
     let mut generics = true;
     let made = with_loaded(&loaded, modules, export_all, |compiler| {
         compiler.places = places;
-        let module = compiler.module(&shown(entries))?;
-        let module = compiler.number_sites(module);
+        before(compiler);
+        let module = compiler.module(&shown(entries));
+        after(compiler);
+        let module = compiler.number_sites(module?);
         generics = compiler.has_generics();
         Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
     })?;
@@ -554,6 +563,7 @@ fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bo
         missing: Vec::new(),
         methods_of: HashMap::new(),
         hints: None,
+        hinted_spans: Vec::new(),
         module: crate::module::Module::default(),
     };
     let done = up_to_classes(&mut compiler, loaded, modules).and_then(|()| then(&mut compiler));

@@ -9,12 +9,15 @@
 //! References are those in the files that are open and in all they import: a file that nothing open leads to is not looked at, and
 //! there is no rename for that reason.
 //!
-//! Each run is a process of its own (`wtsc <file>`): what the server shows is word for word what a
-//! build prints, and a fault of the compiler ends that run, not the server.
+//! The runs are made by a process that the server starts once and keeps, `wtsc lsp-worker` (main.rs): it builds a file as `wtsc
+//! <file>` does and gives what that build would print, and with it the hints of the file, so that a question after a change has its
+//! answer already. A fault of the compiler ends the worker, not the server: that run is made again as a process of its own
+//! (`wtsc <file>`, `wtsc hints`), whose words are shown, and the next run starts another worker.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 use lsp_server::{Connection, Message, Notification, Response};
 use lsp_types::{
@@ -35,9 +38,36 @@ struct Settings {
     texts: crate::temporary::TemporaryFolder,
     /// What the runs since the last change said, by what they were given.
     known: HashMap<String, Vec<Value>>,
+    /// `wtsc lsp-worker`, once it is started, and what it answers; None after it failed, until the next run.
+    worker: Option<(Child, std::io::BufReader<std::process::ChildStdout>)>,
 }
 
 impl Settings {
+    /// What the worker answers to [asked] (main.rs, answer); None where it cannot: the run is then a process of its own.
+    fn ask(&mut self, mut asked: Value, folder: &Path) -> Option<Value> {
+        asked["unsaved"] = self.unsaved.values().map(|(file, _, text)| json!([file, text])).collect();
+        asked["folder"] = json!(folder);
+        if self.worker.is_none() {
+            let mut child = Command::new(&self.exe).arg("lsp-worker").args(&self.arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+            let out = std::io::BufReader::new(child.stdout.take()?);
+            self.worker = Some((child, out));
+        }
+        let (child, out) = self.worker.as_mut()?;
+        let mut line = String::new();
+        let answered = child.stdin.as_mut().and_then(|input| writeln!(input, "{asked}").and_then(|()| input.flush()).ok()).and_then(|()| out.read_line(&mut line).ok()).filter(|n| *n > 0);
+        match answered.and_then(|_| serde_json::from_str::<Value>(&line).ok()) {
+            Some(answer) => Some(answer),
+            None => {
+                // it stopped (a fault of the compiler): this run goes the old way, the next starts another
+                if let Some((mut child, _)) = self.worker.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                None
+            }
+        }
+    }
+
     /// `--unsaved file text` for each.
     fn beside(&self) -> Vec<PathBuf> {
         self.unsaved.values().flat_map(|(file, _, text)| ["--unsaved".into(), file.clone(), text.clone()]).collect()
@@ -59,7 +89,12 @@ impl Settings {
     fn hints(&mut self, files: &[PathBuf], every: bool) -> &[Value] {
         let of = format!("{every}{}", files.iter().map(|f| key(f)).collect::<Vec<_>>().join("|"));
         if !self.known.contains_key(&of) {
-            let folder = files.first().and_then(|f| f.parent()).unwrap_or(Path::new("."));
+            let folder = files.first().and_then(|f| f.parent()).unwrap_or(Path::new(".")).to_path_buf();
+            if let Some(answer) = self.ask(json!({ "check": false, "hints": files, "every": every }), &folder) {
+                self.known.insert(of.clone(), answer["hints"].as_array().cloned().unwrap_or_default());
+                return &self.known[&of];
+            }
+            let folder = folder.as_path();
             let run = Command::new(&self.exe).current_dir(folder).arg("hints").args(files).args(&self.arguments).args(self.beside()).args(every.then_some("--every")).output();
             let found = run.ok().and_then(|out| serde_json::from_slice(&out.stdout).ok()).unwrap_or_default();
             self.known.insert(of.clone(), found);
@@ -137,10 +172,21 @@ fn said(settings: &Settings, folder: &Path, arguments: &[&str]) -> Option<String
     }
 }
 
+/// What the build of [file] printed when it failed; None when it went well. The worker's build gives the hints of the file too.
+fn built(settings: &mut Settings, file: &Path, folder: &Path) -> Option<String> {
+    match settings.ask(json!({ "check": true, "file": file, "hints": [file], "every": false }), folder) {
+        Some(answer) => {
+            settings.known.insert(format!("false{}", key(file)), answer["hints"].as_array().cloned().unwrap_or_default());
+            answer["error"].as_str().map(|e| e.trim().to_string())
+        }
+        None => said(settings, folder, &[&file.to_string_lossy()]),
+    }
+}
+
 /// Everything wrong with [file] and with what it imports, by the file it is in.
-fn diagnostics(settings: &Settings, file: &Path) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
+fn diagnostics(settings: &mut Settings, file: &Path) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
     let folder = file.parent().unwrap_or(Path::new("."));
-    let name = file.to_string_lossy();
+    let failed = built(settings, file, folder);
     let mut out: BTreeMap<PathBuf, Vec<Diagnostic>> = BTreeMap::new();
     let mut tell = |path: PathBuf, range: Range, message: &str| {
         let path = if path.is_absolute() { normal(&path) } else { normal(&folder.join(path)) };
@@ -152,7 +198,7 @@ fn diagnostics(settings: &Settings, file: &Path) -> BTreeMap<PathBuf, Vec<Diagno
             ..Diagnostic::default()
         });
     };
-    if let Some(text) = said(settings, folder, &[&name]) {
+    if let Some(text) = failed {
         // a refusal has its place at the front, and what follows without one belongs to it; one without a place is of the file as a whole
         let mut found: Vec<(PathBuf, Range, String)> = Vec::new();
         for line in text.lines() {
@@ -256,7 +302,7 @@ const ANSWERED: [&str; 5] = ["textDocument/hover", "textDocument/definition", "t
 type Shown = HashMap<String, BTreeMap<String, String>>;
 
 /// Runs the compiler on [file] and shows what it said, in each file it said it of; what it said before and says no more is taken away.
-fn tell(connection: &Connection, settings: &Settings, shown: &mut Shown, file: &Path, uri: &str) -> Result<(), String> {
+fn tell(connection: &Connection, settings: &mut Settings, shown: &mut Shown, file: &Path, uri: &str) -> Result<(), String> {
     // the file itself under the name the client gave it
     let mut now: BTreeMap<String, (String, Vec<Diagnostic>)> = BTreeMap::from([(key(file), (uri.to_string(), Vec::new()))]);
     for (path, list) in diagnostics(settings, file) {
@@ -287,6 +333,7 @@ pub fn serve(arguments: Vec<String>) -> Result<(), String> {
         unsaved: BTreeMap::new(),
         texts: crate::temporary::TemporaryFolder::new()?,
         known: HashMap::new(),
+        worker: None,
     };
     // the files that have something shown, by the file whose run said it: what is said no more is taken away
     let mut shown = Shown::new();
@@ -298,7 +345,7 @@ pub fn serve(arguments: Vec<String>) -> Result<(), String> {
                 Ok(message) => Some(message),
                 Err(e) if e.is_timeout() => {
                     for (file, uri) in std::mem::take(&mut waiting).into_values() {
-                        tell(&connection, &settings, &mut shown, &file, &uri).map_err(|e| told(&e))?;
+                        tell(&connection, &mut settings, &mut shown, &file, &uri).map_err(|e| told(&e))?;
                     }
                     continue;
                 }
@@ -329,7 +376,7 @@ pub fn serve(arguments: Vec<String>) -> Result<(), String> {
                         if let Some(text) = note.params["textDocument"]["text"].as_str().filter(|t| !t.is_empty() && std::fs::read_to_string(&file).is_ok_and(|disk| disk != *t)) {
                             settings.typed(file.clone(), text.into())?;
                         }
-                        tell(&connection, &settings, &mut shown, &file, uri).map_err(|e| told(&e))?;
+                        tell(&connection, &mut settings, &mut shown, &file, uri).map_err(|e| told(&e))?;
                     }
                     "textDocument/didChange" => {
                         let Some(text) = note.params["contentChanges"].as_array().and_then(|c| c.last()).and_then(|c| c["text"].as_str()) else { continue };
@@ -340,7 +387,7 @@ pub fn serve(arguments: Vec<String>) -> Result<(), String> {
                         settings.unsaved.remove(&key(&file));
                         settings.known.clear();
                         waiting.remove(&key(&file));
-                        tell(&connection, &settings, &mut shown, &file, uri).map_err(|e| told(&e))?;
+                        tell(&connection, &mut settings, &mut shown, &file, uri).map_err(|e| told(&e))?;
                     }
                     "textDocument/didClose" => {
                         settings.open.remove(&key(&file));

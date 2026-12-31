@@ -1,7 +1,7 @@
 // wtsc lsp (../compiler/src/lsp.rs): over stdin and stdout, a file that is opened or saved gets what the compiler refuses in it, at
 // its place in the .wts file.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -176,6 +176,60 @@ lang('lsp: while one types, before anything is saved: refusals, hover, completio
   assert.equal((await ask('references', { position: { line: 4, character: text('').split('\n')[4].lastIndexOf('fuel') }, context: { includeDeclaration: false } })).length, 3);
   const outline = await ask('documentSymbol', { textDocument: { uri: part.uri } });
   assert.deepEqual(outline.map((o) => `${o.kind} ${o.containerName ?? ''} ${o.name}`), ['10  Side', '5  Unit', '8 Unit x', '6 Unit name', '8 Unit made', '5  Tank', '8 Tank fuel', '6 Tank name', '12  drive']);
+  s.send({ id: 3, method: 'shutdown' });
+  await s.next((m) => m.id === 3);
+  s.send({ method: 'exit' });
+});
+
+// wtsc lsp-worker, which the server keeps (main.rs, work): each build says word for word what `wtsc <file>` prints, and its hints are
+// those of `wtsc hints`; what one build asked about (a feature) is not asked of the next.
+lang('lsp-worker: what each build says is what wtsc prints, and its hints are those of wtsc hints', () => {
+  const typo = file('worker_typo', 'export function f(): i32 { const x: i32 = "a"; return x; }\n');
+  const side = file('worker_side', 'export function f(): i32 { if ($wts.feature.threads) { const y: i32 = true; return y; } return 1; }\n');
+  const good = file('worker_good', 'class Box<T> { v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }\nexport function f(): i32 { const b = new Box<i32>(4); return b.get(); }\n');
+  const plain = file('worker_plain', 'export function g(): i32 { return 2; }\n');
+  // the text of an editor, not saved: wrong where the file is right
+  const typed = resolve(OUT, 'worker_typed.txt');
+  writeFileSync(typed, 'export function g(): i32 { return "two"; }\n');
+  const asks = [
+    { check: true, file: typo.path },
+    { check: true, file: side.path, hints: [side.path] },
+    { check: true, file: plain.path },
+    { check: true, file: good.path, hints: [good.path] },
+    { check: true, file: plain.path, unsaved: [[plain.path, typed]] },
+    { check: false, hints: [good.path, plain.path], every: true },
+  ];
+  const r = spawnSync(BIN, ['lsp-worker'], { input: asks.map((a) => JSON.stringify(a)).join('\n') + '\n', encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const answers = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(answers.length, asks.length);
+  const cli = (args) => { const c = spawnSync(BIN, args, { encoding: 'utf8' }); return c.status === 0 ? null : c.stderr.trim(); };
+  assert.match(answers[0].error, /string given where i32 is needed/);
+  assert.equal(answers[0].error.trim(), cli([typo.path]));
+  assert.match(answers[1].error, /with --features=\+threads: a side that this build does not take/);
+  assert.equal(answers[1].error.trim(), cli([side.path]));
+  assert.equal(answers[2].error, null, 'what the build before asked about is not read the other way here');
+  assert.equal(answers[3].error, null);
+  assert.deepEqual(answers[3].hints, JSON.parse(spawnSync(BIN, ['hints', good.path], { encoding: 'utf8' }).stdout));
+  assert.ok(answers[3].hints.some((h) => /Box/.test(h.text ?? '')), 'hints of the build itself');
+  assert.equal(answers[4].error.trim(), cli([plain.path, '--unsaved', plain.path, typed]));
+  assert.deepEqual(answers[5].hints, JSON.parse(spawnSync(BIN, ['hints', good.path, plain.path, '--every'], { encoding: 'utf8' }).stdout));
+});
+
+lang('lsp: hover right after a change is answered from the build of that change', async (t) => {
+  const s = server();
+  t.after(() => s.kill());
+  s.send({ id: 1, method: 'initialize', params: { processId: process.pid, rootUri: null, capabilities: {} } });
+  await s.next((m) => m.id === 1);
+  s.send({ method: 'initialized', params: {} });
+  const f = file('lsp_after', 'export function f(): i32 { return 1; }\n');
+  open(s, f);
+  assert.deepEqual(await s.told(f.uri), []);
+  s.send({ method: 'textDocument/didChange', params: { textDocument: { uri: f.uri, version: 2 }, contentChanges: [{ text: 'export function f(): f64 { const total = 1.5; return total; }\n' }] } });
+  assert.deepEqual(await s.told(f.uri), []);
+  s.send({ id: 2, method: 'textDocument/hover', params: { textDocument: { uri: f.uri }, position: { line: 0, character: 'export function f(): f64 { const to'.length } } });
+  const hover = await s.next((m) => m.id === 2);
+  assert.match(hover.result.contents.value, /total: f64/);
   s.send({ id: 3, method: 'shutdown' });
   await s.next((m) => m.id === 3);
   s.send({ method: 'exit' });

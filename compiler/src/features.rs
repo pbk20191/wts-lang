@@ -75,6 +75,11 @@ fn asked(part: &str) {
     ASKED.lock().expect("no other thread fails with it").insert(part.to_string());
 }
 
+/// Forgets what earlier builds asked about: the next build of the same process (wtsc lsp-worker) asks anew.
+pub fn forget_asked() {
+    ASKED.lock().expect("no other thread fails with it").clear();
+}
+
 /// What the sources have asked about so far, in any reading.
 pub fn all_asked() -> Vec<String> {
     ASKED.lock().expect("no other thread fails with it").iter().cloned().collect()

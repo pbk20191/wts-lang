@@ -105,7 +105,8 @@ impl<'a> Compiler<'a> {
             return self.fail(e.span(), format!("{given} given where {needed} is needed"));
         }
         self.note_expression(e);
-        if let Some(hints) = &mut self.hints {
+        let kept = self.hinted_spans.is_empty() || self.hinted_spans.iter().any(|&(from, to)| (from..to).contains(&e.span().start));
+        if let Some(hints) = self.hints.as_mut().filter(|_| kept) {
             for at in [e.span(), strip(e).span()] {
                 hints.entry((at.start, at.end)).or_insert_with(|| v.ty.clone());
             }

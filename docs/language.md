@@ -633,7 +633,11 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   `test/meta.test.mjs` has a loader of ten lines that knows nothing but this file.
 - **Marks written by the compiler**: `wtsc open`, `vobject`, `closures`, `nulls`, each with `--write`, for sources that come from another language.
 - **`wtsc lsp`**, a language server on stdin and stdout: errors as one types, hover, go to definition, references,
-  completion, the outline of a file. References are those in the open files and what they import, and there is no rename for that reason. A client for VS Code:
+  completion, the outline of a file. References are those in the open files and what they import, and there is no rename for that reason.
+  The server keeps one process of the compiler, `wtsc lsp-worker`, which builds a file as `wtsc` does, says what that build would print, and
+  gives the hints of the file with the same build: a hover or a definition after a change is answered at once (a program of 37,352 lines:
+  0.18–0.25 s before, now under 1 ms), and the types are kept of the file that is asked about alone (completion 0.16 s → 0.14 s). Where the
+  worker stops, that run is a process of its own as before. A client for VS Code:
   `editors/vscode`. `wtsc hints <a.wts>` prints the same facts as JSON.
 
 ## 23. Debugging
