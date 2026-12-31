@@ -19,7 +19,6 @@
 //! One name with several lists of parameters (as TypeScript overloads) is one field with several types: a call picks by how many
 //! arguments it gives.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
@@ -28,6 +27,7 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::files::EXTENSION;
+use crate::fx::{HashMap, HashSet};
 use crate::source::Source;
 
 const HOW: &str = "a file of declarations has these only: declare module \"name\" { export function f(x: i32): f64; export const memory: Memory; }";
@@ -68,7 +68,7 @@ impl Outside {
         }
         // with the classes of the module that it names, each under its own name
         let with = |first: Vec<String>, skip: &str| {
-            let (mut seen, mut waiting, mut lines) = (HashSet::from([skip.to_string()]), first.clone(), first);
+            let (mut seen, mut waiting, mut lines) = ([skip.to_string()].into_iter().collect::<HashSet<_>>(), first.clone(), first);
             while let Some(text) = waiting.pop() {
                 for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
                     if let Some(other) = self.classes.get(&(module.to_string(), word.to_string())).filter(|_| seen.insert(word.to_string())) {
@@ -108,7 +108,7 @@ impl Outside {
         // without the hints before a function (tuning.rs): they go with its declaration
         let blank = crate::decorators::without_hints(text);
         let hints: Vec<_> = crate::decorators::taken(text).0.into_iter().filter(|t| crate::decorators::HINTS.contains(&t.name)).collect();
-        let mut functions = HashMap::new();
+        let mut functions = HashMap::default();
         let parsed = Parser::new(&allocator, &blank, SourceType::ts()).parse();
         let src = Source::new(vec![(path.display().to_string(), 0)], text);
         if parsed.fatal_error || parsed.diagnostics.has_errors() {
@@ -124,7 +124,7 @@ impl Outside {
             let list = |f: &Function| (f.params.items.len(), text[f.params.span.start as usize..f.span.end as usize].trim_end().trim_end_matches(';').trim_end().to_string());
             // a class is named by its file there, import('./p').P: a file of declarations has no imports. Where it is imported, the name is P.
             let list = |f: &Function| { let (count, text) = list(f); (count, by_name(&text)) };
-            let mut own: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+            let mut own: HashMap<String, Vec<(usize, String)>> = HashMap::default();
             let add = |lists: &mut Vec<(usize, String)>, f: &Function| {
                 let (count, list) = list(f);
                 // said again (by another file of declarations, as TypeScript merges them): the first stays

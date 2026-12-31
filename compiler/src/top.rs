@@ -5,13 +5,12 @@
 //! constructor is read here and not called: it sets fields to its parameters and to constants (`this.x = x`, `super(x)`), and does
 //! nothing else. For more, a variable of `P | null` is set by a function that runs at the start (`function boot(): Start`).
 
-use std::collections::HashMap;
-
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 
 use crate::compiler::{Compiler, Global};
 use crate::construct::{field_set, super_call};
+use crate::fx::HashMap;
 use crate::source::Res;
 use crate::syntax::strip;
 use crate::types::{ClassId, Type};
@@ -44,7 +43,7 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let (init, missing) = (g.init.expect("starts full"), self.missing.len());
-            let line = self.at_the_top(init, &g.ty, &HashMap::new()).map(|v| {
+            let line = self.at_the_top(init, &g.ty, &HashMap::default()).map(|v| {
                 let ty = self.types.wasm(&g.ty);
                 if g.constant { format!("(global ${} {ty} {})", g.name, v.0) } else { format!("(global ${} (mut {ty}) {})", g.name, v.0) }
             });
@@ -134,7 +133,7 @@ impl<'a> Compiler<'a> {
         if self.classes[class].view.is_some() || self.foreign.classes.contains_key(&class) || self.foreign_base(class).is_some() {
             return self.no_constant(n.span, &format!("{name} is a view, or of another module"));
         }
-        let mut values = HashMap::new();
+        let mut values = HashMap::default();
         let args = n.arguments.iter().map(|a| self.argument(a)).collect::<Res<Vec<_>>>()?;
         self.constructed(class, n.span, &args, given, &mut values)?;
         let me = self.classes[class].me.clone();
@@ -147,7 +146,7 @@ impl<'a> Compiler<'a> {
                 (Some(value), _) => value,
                 (None, Some(init)) => {
                     let env = std::mem::replace(&mut self.env, self.classes[f.owner].env.clone());
-                    let value = self.at_the_top(init, &f.ty, &HashMap::new());
+                    let value = self.at_the_top(init, &f.ty, &HashMap::default());
                     self.env = env;
                     value?.0
                 }
@@ -164,11 +163,11 @@ impl<'a> Compiler<'a> {
         if args.len() > params.len() {
             return self.fail(at, format!("{} arguments are needed", params.len()));
         }
-        let mut mine = Given::new();
+        let mut mine = Given::default();
         for (i, p) in params.iter().enumerate() {
             let v = match (args.get(i), p.default) {
                 (Some(arg), _) => self.at_the_top(arg, &p.ty, given)?,
-                (None, Some(default)) => self.at_the_top(default, &p.ty, &HashMap::new())?,
+                (None, Some(default)) => self.at_the_top(default, &p.ty, &HashMap::default())?,
                 (None, None) => return self.fail(at, format!("{} arguments are needed", params.len())),
             };
             mine.insert(p.name, (v.0, p.ty.clone()));

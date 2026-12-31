@@ -9,7 +9,7 @@
 //!
 //! What is read here is the text that wtsc wrote itself: folded, `(then ..)` and `(else ..)` written out.
 
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 enum Open {
     /// A block: what is set inside counts until its end. The number of sets before it.
@@ -48,6 +48,29 @@ fn word(text: &str, from: usize) -> (&str, usize) {
     (&text[start..end], end)
 }
 
+/// The first of `(`, `)`, `"` and `;` at [i] or after it (the length: none): eight bytes at a time.
+fn next_mark(b: &[u8], mut i: usize) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // a byte of [x] that is [c] has its high bit set; the lowest that is set is one for certain
+    let has = |x: u64, c: u8| {
+        let v = x ^ (ONES * u64::from(c));
+        v.wrapping_sub(ONES) & !v & HIGH
+    };
+    while i + 8 <= b.len() {
+        let x = u64::from_le_bytes(b[i..i + 8].try_into().expect("eight bytes"));
+        let marks = has(x, b'(') | has(x, b')') | has(x, b'"') | has(x, b';');
+        if marks != 0 {
+            return i + (marks.trailing_zeros() / 8) as usize;
+        }
+        i += 8;
+    }
+    while i < b.len() && !matches!(b[i], b'(' | b')' | b'"' | b';') {
+        i += 1;
+    }
+    i
+}
+
 /// The module with the locals settled, and how many reads were given a test.
 pub fn settle(module: &str) -> (String, usize) {
     let b = module.as_bytes();
@@ -56,7 +79,11 @@ pub fn settle(module: &str) -> (String, usize) {
     let mut function: Option<Function> = None;
     let mut tests = 0;
     let mut i = 0;
-    while i < b.len() {
+    loop {
+        i = next_mark(b, i);
+        if i >= b.len() {
+            break;
+        }
         match b[i] {
             b'"' => {
                 i += 1;
@@ -81,6 +108,41 @@ pub fn settle(module: &str) -> (String, usize) {
                 match &mut function {
                     None if head == "func" => function = Some(Function { depth: stack.len(), ..Function::default() }),
                     None => {}
+                    // the body of a function that has no such local: nothing in it is changed, so it is gone over to its end
+                    Some(f) if f.names.is_empty() && !matches!(head, "local" | "param" | "result" | "type" | "export" | "import") => {
+                        let mut open = stack.len() - f.depth;
+                        while open > 0 {
+                            i = next_mark(b, i + 1);
+                            match b.get(i) {
+                                None => break,
+                                Some(b'"') => {
+                                    i += 1;
+                                    while i < b.len() && b[i] != b'"' {
+                                        i += if b[i] == b'\\' { 2 } else { 1 };
+                                    }
+                                }
+                                Some(b';') if b.get(i + 1) == Some(&b';') => {
+                                    while i < b.len() && b[i] != b'\n' {
+                                        i += 1;
+                                    }
+                                }
+                                Some(b'(') if b.get(i + 1) == Some(&b';') => {
+                                    while i + 1 < b.len() && !(b[i] == b';' && b[i + 1] == b')') {
+                                        i += 1;
+                                    }
+                                    i += 1;
+                                }
+                                Some(b'(') => open += 1,
+                                Some(b')') => open -= 1,
+                                Some(_) => {}
+                            }
+                        }
+                        // at the `)` of the function, or the end
+                        stack.truncate(f.depth);
+                        function = None;
+                        i += 1;
+                        continue;
+                    }
                     Some(f) => match head {
                         "local" => {
                             let (name, after) = word(module, after);

@@ -9,7 +9,6 @@
 //! Where the name [HERE] stands, there is a list instead: `items`, what could stand there. The server puts it where one types.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -21,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::compiler::Compiler;
 use crate::files::ModuleTable;
+use crate::fx::HashMap;
 use crate::syntax::{Top, top};
 use crate::types::{ClassId, Type};
 
@@ -98,7 +98,7 @@ pub fn of(sources: &[PathBuf], modules: &ModuleTable, every: bool) -> Vec<Value>
     // what is wrong with the file is for `build` to say
     let _ = crate::compiler::with_classes(sources, modules, false, |compiler| {
         if every {
-            compiler.hints = Some(HashMap::new());
+            compiler.hints = Some(HashMap::default());
         } else {
             keep(compiler, sources);
         }
@@ -111,7 +111,7 @@ pub fn of(sources: &[PathBuf], modules: &ModuleTable, every: bool) -> Vec<Value>
 
 /// Before such a reading: the hints are kept, of [sources] alone.
 pub fn keep(compiler: &mut Compiler, sources: &[PathBuf]) {
-    compiler.hints = Some(HashMap::new());
+    compiler.hints = Some(HashMap::default());
     let ends: Vec<u32> = compiler.src.files.iter().skip(1).map(|f| f.1 as u32).chain([compiler.src.text.len() as u32]).collect();
     compiler.hinted_spans = compiler.files.iter().zip(compiler.src.files.iter().zip(ends)).filter(|(f, _)| sources.contains(&f.path)).map(|(_, ((_, from), to))| (*from as u32, to)).collect();
 }
@@ -120,7 +120,7 @@ pub fn keep(compiler: &mut Compiler, sources: &[PathBuf]) {
 pub fn of_files(compiler: &mut Compiler, sources: &[PathBuf], every: bool) -> Vec<Value> {
     let tops = tops(compiler);
     let programs: Vec<_> = compiler.files.iter().filter(|f| every || sources.contains(&f.path)).map(|f| f.program).collect();
-    let mut walk = Walk { compiler, tops, scopes: Vec::new(), classes: Vec::new(), out: Vec::new(), symbols: HashMap::new(), in_type: false, items: None };
+    let mut walk = Walk { compiler, tops, scopes: Vec::new(), classes: Vec::new(), out: Vec::new(), symbols: HashMap::default(), in_type: false, items: None };
     for program in programs {
         walk.visit_program(program);
     }
@@ -180,7 +180,7 @@ fn code(compiler: &Compiler, text: &str, at: u32) -> String {
 }
 
 fn tops(compiler: &Compiler) -> HashMap<Rc<str>, Said> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let mut add = |id: &BindingIdentifier, from: u32, to: u32| {
         if let Some(name) = compiler.unique(id.name.as_str(), id.span) {
             out.insert(name, Said { text: code(compiler, &head(compiler, from, to), from), at: id.span });
@@ -267,7 +267,7 @@ impl<'a> Walk<'_, 'a> {
                 }
             }
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::fx::HashSet::default();
         names.retain(|(n, _)| seen.insert(*n));
         names
             .into_iter()
@@ -410,7 +410,7 @@ impl<'a> Walk<'_, 'a> {
 
     /// What may stand where a name does.
     fn list_names(&mut self, at: Span) -> Vec<Value> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::fx::HashSet::default();
         let mut out = Vec::new();
         // the inner scopes first, and in each the names in their order, so that the list is the same in every build of the compiler
         for scope in self.scopes.iter().skip(1).rev() {
@@ -431,7 +431,7 @@ impl<'a> Walk<'_, 'a> {
             let kind = if is_class { 7 } else if self.compiler.enums.contains(&unique) { 13 } else if self.compiler.global_ids.contains_key(&unique) { 6 } else { 3 };
             out.push(item(&name, kind, self.tops.get(&unique)));
         }
-        let mut spaces = std::collections::HashSet::new();
+        let mut spaces = crate::fx::HashSet::default();
         for g in given() {
             match g.space {
                 Some(space) if spaces.insert(space) && !seen.contains(space) => out.push(json!({ "label": space, "kind": 9 })),
@@ -449,7 +449,7 @@ impl<'a> Walk<'_, 'a> {
 
 impl<'a> Visit<'a> for Walk<'_, 'a> {
     fn enter_scope(&mut self, _: ScopeFlags, _: &Cell<Option<ScopeId>>) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
 
     fn leave_scope(&mut self) {

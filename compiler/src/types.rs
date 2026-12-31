@@ -1,6 +1,6 @@
 //! The types of the subset and how they are written in WAT. Function types and array types get a number when first written.
 
-use std::collections::{HashMap, HashSet};
+use crate::fx::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type ClassId = usize;
@@ -242,7 +242,7 @@ impl Type {
 #[derive(Default)]
 pub struct TypeTables {
     /// The views whose addresses are an i64 (views.rs).
-    pub wide: std::collections::HashSet<ClassId>,
+    pub wide: crate::fx::HashSet<ClassId>,
     signature_ids: HashMap<String, usize>,
     pub signatures: Vec<Rc<Signature>>,
     array_ids: HashMap<String, usize>,
