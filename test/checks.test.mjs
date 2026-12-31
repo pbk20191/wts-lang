@@ -1,11 +1,12 @@
 // What TypeScript refused beside the compiler, and the compiler now refuses alone: who may name a member (private, protected), a
-// field that the constructor leaves without a value, an array that is readonly, what a type parameter extends; and what the build
+// field that the constructor leaves without a value, an array that is readonly, what a type parameter extends, members of two
+// enums compared; and what the build
 // does not translate, read all the same: a generic of which no copy is made, the other side of a condition of the build.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { BIN, OUT, lang, SUBSET_EXT } from './helpers.mjs';
+import { BIN, OUT, buildFiles, lang, SUBSET_EXT } from './helpers.mjs';
 
 const E = SUBSET_EXT;
 const alone = (name, source, args = []) => {
@@ -110,4 +111,22 @@ lang('what the build does not translate is read: a generic with no copy, the oth
     'function g<T>(a: T, b: T): bool { return a === b; }\nclass Box<T> { v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }\nexport function f(): i32 { return 1; }',
     'export function f(): i32 { if ($wts.feature.threads) { return 2; } return 1; }',
   ]);
+});
+
+lang('members of two enums are not compared: E.A, a variable or a field of E, a result of E, a case', () => {
+  const two = 'enum E { A, C }\nenum F { B }\n';
+  each('enums_no', [
+    `${two}export function f(): bool { return E.A === F.B; }`,
+    `${two}export function f(e: E): bool { return e !== F.B; }`,
+    `${two}export function f(e: E): i32 { switch (e) { case F.B: return 1; default: return 0; } }`,
+    `${two}class N { kind: E = E.A; }\nexport function f(n: N): bool { return n.kind == F.B; }`,
+    `${two}function g(): F { return F.B; }\nexport function f(e: E): bool { const k = g(); return e === k; }`,
+    `${two}export function f(e: E, x: F): bool { return (e as E) === x; }`,
+  ], /of the enum E and .* of F: members of two enums are never the same/);
+  taken('enums_yes', [
+    `${two}export function f(e: E): bool { return e === E.C || e === 1 || e != E.A; }`,
+    `${two}export function f(e: E): i32 { switch (e) { case E.A: return 1; case E.C: return 2; } return 0; }`,
+    `${two}class N { kind: E = E.A; }\nexport function f(n: N, k: i32): bool { return n.kind === k; }`,
+  ]);
+  assert.throws(() => buildFiles('enums_files', { [`m${E}`]: "import { E as K } from './kinds';\nimport { F } from './kinds';\nexport function f(k: K): bool { return k === F.B; }", [`kinds${E}`]: 'export enum E { A }\nexport enum F { B }' }), /k is of the enum E and F\.B of F/);
 });

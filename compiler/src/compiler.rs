@@ -533,6 +533,9 @@ fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
     if let Some((at, message)) = crate::fields::scan(compiler.files.iter().map(|f| f.program)).first().cloned() {
         return compiler.fail(at, message);
     }
+    if let Some((at, message)) = crate::enums::scan(compiler.files.iter().map(|f| f.program)).first().cloned() {
+        return compiler.fail(at, message);
+    }
     compiler.mark_wide()?;
     compiler.mark_plain();
     compiler.check_supers()?;
