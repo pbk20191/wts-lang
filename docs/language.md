@@ -546,6 +546,7 @@ export function run(): i32 {                                                    
 wtsc <a.wts> -o a.wat                                check and translate
 wtsc build <a.wts> -o a.wat                          the same
 wasm-opt a.wat $(wtsc binaryen-flags) -O2 -o a.wasm  the binary: Binaryen
+wtsc opt a.wat --preset dev -o a.wasm                the same through the cache: features and -O1, or --preset release
 ```
 
 `wtsc` with no argument lists every command and option.
@@ -607,6 +608,28 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
 
   A build that is not found reads and parses its files once for all its readings (the build's, and those of what it does not translate);
   the reading for the check of generics is left out where the files have no generic that is not a method.
+- **`wtsc opt`: wasm-opt through the cache.** `wtsc opt a.wat [flags of wasm-opt] -o a.wasm` runs Binaryen's `wasm-opt` (`--wasm-opt=<path>`, env
+  `WASM_OPT`, or the PATH) and keeps what it wrote, under `.wts-cache/v1/opt/` of the folder of the module given (the same `WTSC_CACHE`, `WTSC_CACHE_SIZE`,
+  `WTSC_CACHE_LOG` and `cache clean`). The same module with the same flags, in the same order, to the same `wasm-opt` (what `--version` says, and the size of
+  its file) is read back: the module and the source map of `-osm` to the byte, and what it said on stdout and stderr. Where the files are and what they are
+  called is not in the key, nor is the compiler: a change of `wtsc` that writes the same text finds the run again. A source map given with `-ism` is read and is
+  in the key. A flag that reads or writes a file of its own (`--symbolmap=file`, `--emit-*-wrapper`, `--initial-fuzz`, a list `@@file` of a pass), or arguments
+  that are not understood (a second module: most likely the value of an option it does not know), are run as they are and kept nowhere.
+
+  `--preset dev` puts the features of the build first (`wtsc binaryen-flags`, from `--features` and env `WTSC_FEATURES`) and `-O1`: little work, the binary
+  soon. `--preset release` puts the features and the line for a module that is whole (above, "Smaller"); flags after it run after it.
+  `wtsc binaryen-flags --preset dev|release` prints the same, for a `wasm-opt` of one's own.
+
+  | The 37,352 lines above, a text of 5.2 MB, Binaryen 134 | First | Again |
+  |---|---|---|
+  | `--preset dev` | 0.43 s | 0.025 s |
+  | `--preset release` | 0.50 s | 0.024 s |
+  | no passes (`wasm-opt` alone, for the scale) | 0.23 s | |
+
+  The tests keep their runs of `wasm-opt` the same way and under the same key (`test/helpers.mjs`, in `.wts-cache/` of the checkout, or `WTSC_CACHE`; `off`
+  for none): of the 336 runs of `npm test`, a second `npm test` makes 38 again, those of `-g`, whose text names the folder of that run, and those of `link-rust`.
+  `node test/tools/determinism.mjs` builds each example and fixture and a program of 40 files twice, and makes each to a binary twice in both presets
+  (once on all cores, once on one), without the cache and through it, and holds them all against each other byte for byte; the CI runs it.
 - **`--meta a.json`: what the one who loads the module has to know and the binary does not say.** The module is the same with it or without.
 
   ```json

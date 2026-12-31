@@ -47,6 +47,7 @@ mod narrow;
 mod top;
 mod jspi;
 mod nulls;
+mod opt;
 mod outside;
 mod segments;
 mod shared;
@@ -104,6 +105,11 @@ wtsc cache clean [folder]                                                  the b
                                                                            (the working one), or env WTSC_CACHE
 A build is kept in .wts-cache/ beside the first file given, by the texts of all its files and its arguments, and the same build again
 is read back from there (env WTSC_CACHE=<folder> or off; WTSC_CACHE_SIZE, 1G; WTSC_CACHE_LOG=1 says whether it was found).
+wtsc opt <module.wat|.wasm> [--preset dev|release] [flags of wasm-opt..]   Binaryen's wasm-opt, through the cache: the same module with the
+                                                                           same flags and wasm-opt is read back, to the byte. --preset dev:
+                                                                           the features and -O1; release: and the line for a whole module
+                                                                           (--closed-world ..). --wasm-opt=<path>, env WASM_OPT, or the PATH
+wtsc binaryen-flags [--features=..] [--preset dev|release]                 what wasm-opt is told of the features; with --preset, its passes too
 wtsc bind-rust <source.EXT..> -o <gc.rs> [--module main] [--sig <file>] [--exports a,b]
                                                                            the classes as Rust sees them; --sig: written, the types of the
                                                                            kernel's exports, from their `declare function`
@@ -135,6 +141,7 @@ struct Arguments {
     exports: Option<String>,
     module: Option<String>,
     wasm_opt: Option<String>,
+    preset: Option<String>,
     codes: Option<String>,
     names: Option<String>,
     meta: Option<String>,
@@ -232,6 +239,7 @@ fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--exports" => &mut out.exports,
             "--module" => &mut out.module,
             "--wasm-opt" => &mut out.wasm_opt,
+            "--preset" => &mut out.preset,
             "--codes" => &mut out.codes,
             "--names" => &mut out.names,
             "--meta" => &mut out.meta,
@@ -470,7 +478,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut args = std::env::args().skip(1).peekable();
-    let command = args.next_if(|a| ["build", "cache", "lsp-worker", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
+    let command = args.next_if(|a| ["build", "cache", "opt", "lsp-worker", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
     if command.as_deref() == Some("lsp") {
         return lsp::serve(args.collect());
     }
@@ -482,10 +490,14 @@ fn run() -> Result<(), String> {
             _ => Err(usage()),
         };
     }
+    if command.as_deref() == Some("opt") {
+        return opt::run(args.collect());
+    }
     if command.as_deref() == Some("binaryen-flags") {
         let args = arguments(args)?;
+        let passes = args.preset.as_deref().map(opt::preset).transpose()?.unwrap_or_default();
         features::set(args.features, args.defines)?;
-        println!("{}", features::binaryen());
+        println!("{}", std::iter::once(features::binaryen()).chain(passes.iter().map(|p| p.to_string())).collect::<Vec<_>>().join(" "));
         return Ok(());
     }
     let mut args = arguments(args)?;

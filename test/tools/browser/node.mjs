@@ -60,6 +60,10 @@ export function resolve(...parts) {
 }
 export const join = (...parts) => resolve(...parts);
 export const dirname = (path) => resolve(path, '..');
+export const basename = (path) => path.split(windows ? /[\\/]/ : /\//).pop();
+// the cache of wasm-opt of the tests (helpers.mjs) is Node's alone: a page keeps nothing, and these are only named
+const none = (name) => () => { throw new Error(`${name}: not in a page`); };
+export const renameSync = none('renameSync'), statSync = none('statSync'), utimesSync = none('utimesSync'), createHash = none('createHash');
 
 // node:worker_threads: a thread that runs a text. One stands ready, since a browser may start one only when this thread rests, which a test that waits on a memory does not.
 const BODY = `onmessage = ({ data: { code, workerData } }) => { onmessage = null; new Function('require', code)(() => ({ workerData, parentPort: { postMessage: (m) => postMessage(m) } })); }; postMessage('ready');`;

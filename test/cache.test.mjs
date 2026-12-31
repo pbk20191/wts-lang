@@ -17,8 +17,10 @@ function folder(files = {}) {
   return dir;
 }
 /** wtsc with [args]: its output, and whether the build was found in the cache. */
+// what each test says of the cache, and not what npm test was run with (WTSC_CACHE=off: the runs of wasm-opt of the tests kept nowhere)
+const { WTSC_CACHE: _, WTSC_CACHE_SIZE: __, ...outside } = process.env;
 function wtsc(args, env = {}, cwd = undefined) {
-  const r = spawnSync(BIN, args, { encoding: 'utf8', maxBuffer: 1 << 28, cwd, env: { ...process.env, WTSC_CACHE_LOG: '1', ...env } });
+  const r = spawnSync(BIN, args, { encoding: 'utf8', maxBuffer: 1 << 28, cwd, env: { ...outside, WTSC_CACHE_LOG: '1', ...env } });
   if (r.error) throw r.error;
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, found: /^cache: found/m.test(r.stderr), kept: /^cache: kept/m.test(r.stderr) };
 }
@@ -168,7 +170,7 @@ lang('several builds of the same at once: each is right, and one whole entry is 
   const main = resolve(dir, `main${SUBSET_EXT}`);
   const plain = build(main, 'many-plain', [], off).all[0];
   const one = (i) => new Promise((done, failed) => {
-    const p = spawn(BIN, ['build', main, '-o', resolve(OUT, `many${i}.wat`)], { env: { ...process.env } });
+    const p = spawn(BIN, ['build', main, '-o', resolve(OUT, `many${i}.wat`)], { env: { ...outside } });
     let err = '';
     p.stderr.on('data', (d) => { err += d; });
     p.on('error', failed);
