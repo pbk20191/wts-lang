@@ -49,6 +49,9 @@ struct Scan<'a> {
     found: Sound,
 }
 
+/// What is said of a declaration with the compiler's own name: it is not read on.
+pub const RESERVED: &str = "is the name of the compiler: no declaration has it";
+
 const NOT_NULL: &str = "null given where the type does not say `| null`";
 
 /// The one name that the compiler has itself: `$wts` (`$wts.feature.x`, `$wts.define.NAME`, and what comes later). Every other name
@@ -97,7 +100,7 @@ impl<'a> Visit<'a> for Scan<'a> {
 
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
         if reserved(id.name.as_str()) {
-            self.found.errors.push((id.span, format!("{} is the name of the compiler: no declaration has it", id.name)));
+            self.found.errors.push((id.span, format!("{} {RESERVED}", id.name)));
         }
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(id.name.as_str(), id.span.start);
@@ -108,7 +111,7 @@ impl<'a> Visit<'a> for Scan<'a> {
         if let PropertyKey::StaticIdentifier(id) = key
             && reserved(id.name.as_str())
         {
-            self.found.errors.push((id.span, format!("{} is the name of the compiler: no declaration has it", id.name)));
+            self.found.errors.push((id.span, format!("{} {RESERVED}", id.name)));
         }
         walk::walk_property_key(self, key);
     }

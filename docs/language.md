@@ -590,6 +590,12 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   parameter extends, members of two enums compared (an enum is an `i32`, so what enum a value is of is read off the text). It also reads what the build does not translate, and throws away what that reading makes: the body of a generic, in a copy of
   its own where each type parameter is what it extends (`unknown` where it extends nothing; none where it extends `number`), and the side of a
   condition of the build that is not taken, with that feature or bool of `--define` the other way, one at a time. TypeScript itself is not run.
+- **All that is wrong, at once.** A refusal a line, what is met first first: what is read off the text before anything is translated (null given, a field
+  left without a value, members of two enums), then each variable at the top, function, method and constructor, and each statement in one; then what the
+  readings of the generics and of the sides not taken find, each place once. A statement that is refused is passed over, and a later one that reads what it
+  declared or assigned is not refused for that again; nor is the translation of a declaration in which something was found before. What is wrong with the
+  declarations themselves (a class, the type of a parameter) stops the build there. At most 20 are told, and how many more there are. The language
+  server is told the same lines.
 - **The cache of builds.** `wtsc build` keeps what it makes in `.wts-cache/`, in the folder of the first file given, and the same build again is read back
   from there: the same module to the byte, without parsing a file. It is found by the compiler itself, the arguments, the binaries of `--wasm`, and the texts of
   every file the build read, the standard library's too; for those it keeps the graph of the last build, each file with the hash of its text and what it

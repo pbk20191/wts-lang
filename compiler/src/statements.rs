@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
+use oxc_syntax::scope::ScopeFlags;
 
 use crate::compiler::{Compiler, Leave, Value};
 use crate::constants::Number;
@@ -36,7 +38,7 @@ impl<'a> Compiler<'a> {
             return self.fail(d.span, NO_EFFECT);
         }
         if let Err(e) = self.check_end(body) {
-            if self.hints.is_none() {
+            if self.hints.is_none() && !self.recovering {
                 return Err(e);
             }
             self.errors.push(e);
@@ -53,22 +55,32 @@ impl<'a> Compiler<'a> {
     }
 
     pub fn statement(&mut self, s: &'a Statement<'a>) -> Res<String> {
-        let code = if self.hints.is_some() { self.statement_for_hints(s) } else { self.statement_code(s)? };
+        let code = if self.hints.is_some() || self.recovering { self.statement_kept(s) } else { self.statement_code(s)? };
         Ok(if matches!(s, Statement::BlockStatement(_)) { code } else { self.placed(s.span(), code) })
     }
 
-    /// For the editor (hints.rs) the types after a statement that is refused, or not written to its end, are wanted too.
-    fn statement_for_hints(&mut self, s: &'a Statement<'a>) -> String {
-        let (frames, guards) = (self.frames.clone(), self.guards.clone());
+    /// A statement that is refused is told and the next is read as if it were not there: for the editor (hints.rs), which wants the
+    /// types after it too, and for a function that is read again for all that is wrong in it (Compiler::unit). What the refused
+    /// statement declares or assigns has no value that can be trusted: a later statement that reads it is not told of, as what is
+    /// wrong with it may be no more than the first refusal again.
+    fn statement_kept(&mut self, s: &'a Statement<'a>) -> String {
+        let (frames, guards, awaiting) = (self.frames.clone(), self.guards.clone(), self.awaiting.len());
         let message = match self.statement_code(s) {
             Ok(code) => return code,
             Err(message) => message,
         };
         (self.frames, self.guards) = (frames, guards);
-        if !self.errors.contains(&message) {
+        self.awaiting.truncate(awaiting);
+        let mut names = Names::default();
+        names.visit_statement(s);
+        let again = names.read.iter().chain(&names.written).any(|n| self.poisoned.contains(n)) || self.is_early(s.span());
+        if !again && !self.errors.contains(&message) {
             self.errors.push(message);
         }
-        if let Statement::ExpressionStatement(e) = s {
+        self.poisoned.extend(names.written);
+        if self.hints.is_some()
+            && let Statement::ExpressionStatement(e) = s
+        {
             let _ = self.expr(&e.expression, None);
         }
         String::new()
@@ -493,5 +505,67 @@ impl<'a> Compiler<'a> {
             }
             _ => self.fail(e.span(), NO_EFFECT),
         }
+    }
+}
+
+/// Of a statement that is refused: the names it declares or assigns to in its own function (not in one written inside it), and every
+/// name it reads, also inside such a function.
+#[derive(Default)]
+struct Names<'a> {
+    written: Vec<&'a str>,
+    read: Vec<&'a str>,
+    /// How many functions are around what is visited, inside the statement.
+    inside: usize,
+}
+
+impl<'a> Visit<'a> for Names<'a> {
+    fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        if self.inside == 0 {
+            self.written.push(id.name.as_str());
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.read.push(id.name.as_str());
+    }
+
+    fn visit_simple_assignment_target(&mut self, t: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = t
+            && self.inside == 0
+        {
+            self.written.push(id.name.as_str());
+        }
+        walk::walk_simple_assignment_target(self, t);
+    }
+
+    fn visit_assignment_target_property_identifier(&mut self, p: &AssignmentTargetPropertyIdentifier<'a>) {
+        if self.inside == 0 {
+            self.written.push(p.binding.name.as_str());
+        }
+        walk::walk_assignment_target_property_identifier(self, p);
+    }
+
+    fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &f.id {
+            self.visit_binding_identifier(id);
+        }
+        self.inside += 1;
+        walk::walk_function(self, f, flags);
+        self.inside -= 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        self.inside += 1;
+        walk::walk_arrow_function_expression(self, f);
+        self.inside -= 1;
+    }
+
+    fn visit_class(&mut self, c: &Class<'a>) {
+        if let Some(id) = &c.id {
+            self.visit_binding_identifier(id);
+        }
+        self.inside += 1;
+        walk::walk_class(self, c);
+        self.inside -= 1;
     }
 }

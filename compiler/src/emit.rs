@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use oxc_ast::ast::Expression;
+use oxc_span::Span;
 
 use crate::compiler::{Compiler, Frame, Local, Param};
 use crate::generics::Env;
@@ -11,7 +12,7 @@ use crate::source::Res;
 use crate::types::{ClassId, ClassRef, Type};
 
 /// What a function is around its body.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Shape<'a> {
     /// The class of `this`.
     class: Option<ClassRef>,
@@ -62,12 +63,11 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let (name, params, ret) = (format!("${}", f.name), f.params.clone(), f.ret.clone());
-            let shape = Shape { exported: f.exported, class: f.this.clone(), ..Shape::default() };
+            let (shape, at) = (Shape { exported: f.exported, class: f.this.clone(), ..Shape::default() }, f.decl.span);
             self.env = f.env.clone();
             self.guards.extend(when.into_iter().flat_map(|w| w.split('&')));
-            self.note_hints(&name, f.decl.span);
-            let done = self.function(&name, &params, &ret, shape, |c| c.function_body(body));
-            out.extend(self.keep(done));
+            self.note_hints(&name, at);
+            out.extend(self.unit(at, |c| c.function(&name, &params, &ret, shape.clone(), |c| c.function_body(body))));
             self.guards.clear();
         }
         self.env = Env::default();
@@ -196,53 +196,65 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Each variable at the top: what is wrong with one is kept, and the next is written.
     fn global_variables(&mut self, out: &mut Vec<String>) -> Res<()> {
         for g in self.globals.clone() {
             // an object of constants comes after the tables of methods (top.rs)
             if self.foreign.globals.contains_key(&g.name) || self.starts_full(&g) {
                 continue;
             }
-            if let Some(line) = self.module_global_line(&g)? {
-                out.extend(Some(line).filter(|l| !l.is_empty()));
-                continue;
+            let missing = self.missing.len();
+            let done = self.global_variable(&g, out);
+            if done.is_err() && self.missing.len() > missing {
+                // a copy of a class that was missing: the files are read again with it (compiler.rs, with_loaded), and in the same order
+                return done;
             }
-            // an array of numbers written out: a data segment, made an array once when the module starts (segments.rs)
-            if g.constant && self.global_of_segment(&g.name, &g.ty, g.init)? {
-                let (ty, zero) = (self.types.loose(&g.ty), self.types.zero_of(&g.ty));
-                out.push(format!("(global ${} (mut {ty}) {zero})", g.name));
-                continue;
-            }
-            let start = match (g.init, g.ty.is_reference()) {
-                (Some(Expression::StringLiteral(s)), true) => {
-                    let v = self.literal_text(s.value.as_str(), s.span)?;
-                    self.check_fits(g.span, &g.ty, &v.ty)?;
-                    v.code
-                }
-                (None | Some(Expression::NullLiteral(_)), true) => self.types.zero_of(&g.ty),
-                // i31(7): ref.i31 of a constant is a constant
-                (Some(Expression::CallExpression(c)), _) if matches!(&g.ty, Type::I31) || matches!(&g.ty, Type::Opt(t) if matches!(**t, Type::I31)) => {
-                    let named = matches!(&c.callee, Expression::Identifier(i) if i.name == "i31" && self.unique("i31", i.span).is_none());
-                    let [Some(of)] = [c.arguments.first().and_then(|a| a.as_expression())] else { return self.fail(g.span, "i31(x): one number") };
-                    if !named || c.arguments.len() != 1 {
-                        return self.fail(g.span, "an i31 at the top starts as i31(a constant number), or null");
-                    }
-                    let n = self.constant(of, Some(&Type::I32))?.value();
-                    self.check_fits(g.span, &Type::I32, &n.ty)?;
-                    format!("(ref.i31 {})", n.code)
-                }
-                (None | Some(Expression::NullLiteral(_)), false) if g.ty.is_maybe() => self.types.zero_of(&g.ty),
-                (None, false) if matches!(g.ty, Type::View(_)) => self.types.zero_of(&g.ty),
-                (init, false) if matches!(g.ty, Type::V128) => self.simd_global(init, g.span)?,
-                (Some(init), false) => {
-                    let v = self.constant(init, Some(g.ty.number_in()))?.value();
-                    self.check_fits(g.span, &g.ty, &v.ty)?;
-                    crate::maybe::coerced(v, &g.ty).code
-                }
-                _ => return self.fail(g.span, "a variable at the top starts as a constant: a number, a text, null, or new C(..) and [..] of constants"),
-            };
-            let ty = self.types.loose(&g.ty);
-            out.push(if g.constant { format!("(global ${} {ty} {start})", g.name) } else { format!("(global ${} (mut {ty}) {start})", g.name) });
+            self.keep(done);
         }
+        Ok(())
+    }
+
+    fn global_variable(&mut self, g: &crate::compiler::Global<'a>, out: &mut Vec<String>) -> Res<()> {
+        if let Some(line) = self.module_global_line(g)? {
+            out.extend(Some(line).filter(|l| !l.is_empty()));
+            return Ok(());
+        }
+        // an array of numbers written out: a data segment, made an array once when the module starts (segments.rs)
+        if g.constant && self.global_of_segment(&g.name, &g.ty, g.init)? {
+            let (ty, zero) = (self.types.loose(&g.ty), self.types.zero_of(&g.ty));
+            out.push(format!("(global ${} (mut {ty}) {zero})", g.name));
+            return Ok(());
+        }
+        let start = match (g.init, g.ty.is_reference()) {
+            (Some(Expression::StringLiteral(s)), true) => {
+                let v = self.literal_text(s.value.as_str(), s.span)?;
+                self.check_fits(g.span, &g.ty, &v.ty)?;
+                v.code
+            }
+            (None | Some(Expression::NullLiteral(_)), true) => self.types.zero_of(&g.ty),
+            // i31(7): ref.i31 of a constant is a constant
+            (Some(Expression::CallExpression(c)), _) if matches!(&g.ty, Type::I31) || matches!(&g.ty, Type::Opt(t) if matches!(**t, Type::I31)) => {
+                let named = matches!(&c.callee, Expression::Identifier(i) if i.name == "i31" && self.unique("i31", i.span).is_none());
+                let [Some(of)] = [c.arguments.first().and_then(|a| a.as_expression())] else { return self.fail(g.span, "i31(x): one number") };
+                if !named || c.arguments.len() != 1 {
+                    return self.fail(g.span, "an i31 at the top starts as i31(a constant number), or null");
+                }
+                let n = self.constant(of, Some(&Type::I32))?.value();
+                self.check_fits(g.span, &Type::I32, &n.ty)?;
+                format!("(ref.i31 {})", n.code)
+            }
+            (None | Some(Expression::NullLiteral(_)), false) if g.ty.is_maybe() => self.types.zero_of(&g.ty),
+            (None, false) if matches!(g.ty, Type::View(_)) => self.types.zero_of(&g.ty),
+            (init, false) if matches!(g.ty, Type::V128) => self.simd_global(init, g.span)?,
+            (Some(init), false) => {
+                let v = self.constant(init, Some(g.ty.number_in()))?.value();
+                self.check_fits(g.span, &g.ty, &v.ty)?;
+                crate::maybe::coerced(v, &g.ty).code
+            }
+            _ => return self.fail(g.span, "a variable at the top starts as a constant: a number, a text, null, or new C(..) and [..] of constants"),
+        };
+        let ty = self.types.loose(&g.ty);
+        out.push(if g.constant { format!("(global ${} {ty} {start})", g.name) } else { format!("(global ${} (mut {ty}) {start})", g.name) });
         Ok(())
     }
 
@@ -283,11 +295,12 @@ impl<'a> Compiler<'a> {
             self.guards.extend(self.whens.methods.get(&(class, m.name.to_string())).copied().into_iter().flat_map(|w| w.split('&')));
             self.env = self.classes[class].env.clone();
             self.note_hints(&m.wat_name(), m.decl.span);
-            let done = self.function(&m.wat_name(), &m.params, &m.ret, shape, |c| c.function_body(body));
-            out.extend(self.keep(done));
+            out.extend(self.unit(m.decl.span, |c| c.function(&m.wat_name(), &m.params, &m.ret, shape.clone(), |c| c.function_body(body))));
             self.guards.clear();
         }
-        self.constructor(&me, out)
+        let at = self.classes[class].constructor.as_ref().map_or(Span::default(), |c| c.decl.span);
+        self.unit(at, |c| c.constructor(&me, out));
+        Ok(())
     }
 
     /// A view has its methods only: functions that take the address.
@@ -296,7 +309,12 @@ impl<'a> Compiler<'a> {
             let Some(body) = m.decl.value.body.as_deref() else { continue };
             let shape = Shape { class: Some(m.class.clone()), ..Shape::default() };
             self.note_hints(&m.wat_name(), m.decl.span);
-            out.push(self.function(&m.wat_name(), &m.params, &m.ret, shape, |c| c.function_body(body))?);
+            let (missing, errors) = (self.missing.len(), self.errors.len());
+            out.extend(self.unit(m.decl.span, |c| c.function(&m.wat_name(), &m.params, &m.ret, shape.clone(), |c| c.function_body(body))));
+            if self.missing.len() > missing && self.errors.len() > errors {
+                // a copy of a class that was missing: the files are read again with it (compiler.rs, with_loaded), and in the same order
+                break;
+            }
         }
         Ok(())
     }
@@ -312,6 +330,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn function(&mut self, name: &str, params: &[Param<'a>], ret: &Type, shape: Shape<'a>, body: impl FnOnce(&mut Self) -> Res<String>) -> Res<String> {
+        if self.frames.is_empty() {
+            self.poisoned.clear();
+        }
         let mut frame = Frame::new(&["this", "this.in"], shape.class.as_ref().map(|c| c.id), Some(ret.clone()));
         let mut head = Vec::new();
         if let Some(class) = &shape.class {
