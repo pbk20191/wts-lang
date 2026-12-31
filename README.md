@@ -46,6 +46,10 @@ compiler/target/release/wtsc build main.wts --check=node_modules/.bin/tsc --feat
 npm test
 ```
 
+`cargo build --release` is the build of every day: about a minute from nothing, seconds after a change. What is handed out is
+`cargo build --profile dist` (`npm run build:dist`, `compiler/target/dist/wtsc`): LTO and one unit of code, two minutes, a binary a
+fifth smaller.
+
 A module runs where Wasm GC does; each feature beyond that is named at the build and is off unless it is: `exceptions`, `jsString`,
 `threads`, `memory64`, `multiMemory`, `relaxedSimd`, `jspi` .. (docs/language.md has the table with the browsers).
 

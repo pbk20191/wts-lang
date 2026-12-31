@@ -9,9 +9,7 @@ permissions:
 env:
   BINARYEN: version_134.a
   BUN: 1.5.0
-  # the compiler that is tested is built for a short build; one that is given out is built as compiler/Cargo.toml says
-  CARGO_PROFILE_RELEASE_LTO: "false"
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  # npm run build is the short build (compiler/Cargo.toml, profile release); what is given out is the profile dist
 jobs:
   test:
     strategy:
