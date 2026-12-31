@@ -8,6 +8,7 @@ permissions:
   contents: read
 env:
   BINARYEN: version_132
+  BUN: 1.5.0
 jobs:
   test:
     strategy:
@@ -35,6 +36,16 @@ jobs:
           echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
       - run: npm install --no-audit --no-fund
       - run: npm run build
+        id: build
       - run: cargo check --manifest-path compiler-wasm/Cargo.toml
       - run: npm run hello
       - run: npm test
+      # the same tests in JavaScriptCore: on Linux alone, with the compiler that is built above, also where a test failed in Node
+      - uses: oven-sh/setup-bun@v2
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        with: { bun-version: "${{ env.BUN }}" }
+      # the editor's server and the debugger are for Node alone; memory64 is off in Bun unless it is asked for; TypeScript has looked in `npm test`
+      - name: bun test
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        env: { GC_NOCHECK: 1, BUN_JSC_useWasmMemory64: 1 }
+        run: bun test --timeout 40000 $(ls ./test/*.test.mjs | grep -v -e /lsp.test -e /debug.test)
