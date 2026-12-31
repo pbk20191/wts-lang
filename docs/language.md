@@ -713,7 +713,13 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   `test/wasm_lsp.test.mjs` holds a conversation with it and with `wtsc lsp` and finds each message the same. A program of 10,000 lines, in
   Node: the file opened 0.33 s, a change 0.13–0.16 s, a hover after it under 1 ms (37,000 lines: 0.75 s, 0.45–0.5 s).
   `editors/vscode` runs it as the extension of VS Code for the Web (`web.js`, `node pack-web.mjs`), in a web worker, with the files of the
-  workspace read by VS Code.
+  workspace read by VS Code. CI runs that extension in VS Code for the Web itself (`@vscode/test-web`, Chromium) on `test/fixtures/vscode-web`.
+  After a fault of the compiler the worker starts the server again, with the files and the open documents as they are.
+- **The playground**, `playground/`: a page with Monaco and the same module, the files `main.wts`, `math.wts`, `host.d.wts`. What is wrong is
+  shown as one types, with hover, definition, references, completion and the outline; Run builds `main.wts` in the page (`wtsc_compile`, then
+  the binary of the WAT by the `wat` crate, with no pass of wasm-opt), runs `main()` and shows what `print` wrote, and the WAT. Serve the root
+  of the repository (`python3 -m http.server`) and open `/playground/`. `node test/tools/playground.mjs firefox` (or `chrome`) opens it in a
+  browser without a window and tries all of that; CI does, in both.
 
 ## 23. Debugging
 

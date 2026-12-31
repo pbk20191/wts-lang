@@ -80,3 +80,17 @@ jobs:
         run: |
           firefox --version
           node --no-warnings test/tools/browser.mjs firefox
+      # the playground in a browser of each engine, and the extension in VS Code for the Web itself (Chromium of Playwright)
+      - name: playground
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        run: |
+          node test/tools/playground.mjs firefox
+          node test/tools/playground.mjs chrome
+      - name: VS Code for the Web
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        run: |
+          node editors/vscode/pack-web.mjs
+          mkdir -p "$RUNNER_TEMP/test-web" && cd "$RUNNER_TEMP/test-web"
+          npm install --no-save --no-audit --no-fund @vscode/test-web@0.0.81
+          npx playwright install --with-deps chromium
+          npx vscode-test-web --browser=chromium --headless --quality=stable --extensionDevelopmentPath="$GITHUB_WORKSPACE/editors/vscode" --extensionTestsPath="$GITHUB_WORKSPACE/test/tools/vscode-web.js" "$GITHUB_WORKSPACE/test/fixtures/vscode-web"

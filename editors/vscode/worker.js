@@ -2,6 +2,7 @@
 // puts before this file in dist/worker.js). web.js sends { type: 'start', wasm }, the files as { type: 'file', path, bytes } and
 // { type: 'gone', path }, and each message of the editor as { type: 'lsp', message }; what the server sends comes back as
 // { type: 'lsp', messages }, and the files it missed as { type: 'missing', paths }, answered by the files and { type: 'again' }.
+// The playground (../../playground) asks for { type: 'build', id, entries, imports } and gets { type: 'built', id, ok, wat, bytes, error }.
 //
 // A fault of the compiler stops the instance (panic = "abort"): another is made, given the files, and told of the open documents as
 // they are now; the question that met the fault is answered with an error.
@@ -62,6 +63,11 @@ async function handle(data) {
   } else if (data.type === 'again') {
     server.again();
     told([]);
+  } else if (data.type === 'build') {
+    // the module of [entries], to run (the playground): its WAT, and the binary of it
+    const made = await guarded(() => server.compile(data.entries, data.imports ?? []));
+    const binary = made?.ok ? server.wat(made.text) : undefined;
+    post({ type: 'built', id: data.id, ok: Boolean(binary?.ok), wat: made?.ok ? made.text : undefined, error: made?.ok ? binary?.text : made?.text ?? 'the compiler failed', bytes: binary?.bytes });
   } else if (data.type === 'lsp') {
     remember(data.message);
     told(await guarded(() => server.message(data.message), data.message));

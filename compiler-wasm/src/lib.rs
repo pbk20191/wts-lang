@@ -10,7 +10,8 @@
 //! [wtsc_lsp_again] runs the open files again at the next tick. A fault of the compiler stops the instance (panic = "abort"): the one
 //! who holds it makes another and gives it the files and the open documents again.
 //!
-//! [wtsc_compile] is the build of `wtsc` itself: the files given, [wtsc_entry] and [wtsc_import], WAT or what is wrong out.
+//! [wtsc_compile] is the build of `wtsc` itself: the files given, [wtsc_entry] and [wtsc_import], WAT or what is wrong out; [wtsc_wat]
+//! makes the binary of a WAT, with no pass of wasm-opt.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -110,13 +111,18 @@ fn build_of(arguments: &[String]) -> Result<worker::Build, String> {
     }
     features::set(wanted, defines)?;
     let _ = foreign::WASM.set(wasm);
+    with_std(&mut modules);
+    Ok(worker::Build { modules, export_all, places })
+}
+
+/// `from 'std/list'`, where the table does not say it: the folder std of the module.
+fn with_std(modules: &mut ModuleTable) {
     if !modules.0.iter().any(|(name, _)| name == "std/") {
         for (name, text) in standard::STD {
             give(&format!("{STD}/{name}"), text.as_bytes());
         }
         modules.0.push(("std/".into(), PathBuf::from(STD)));
     }
-    Ok(worker::Build { modules, export_all, places })
 }
 
 fn give(path: &str, bytes: &[u8]) {
@@ -280,15 +286,35 @@ pub unsafe extern "C" fn wtsc_import(name: *mut u8, name_len: usize, path: *mut 
     MODULES.with(|m| m.borrow_mut().push((name, normal(Path::new(&path)))));
 }
 
-/// flags: 1 --export-all, 2 -g, 4 --reporter. 0: the WAT is the answer; 1: what is wrong is.
+/// The build of the entries and imports said since the last: flags 1 --export-all, 2 -g, 4 --reporter. 0: the WAT is the answer; 1:
+/// what is wrong is. The features are those of the server's `initialize`, none without it; std is at /std unless an import says.
 #[unsafe(no_mangle)]
 pub extern "C" fn wtsc_compile(flags: u32) -> u32 {
-    let entries = ENTRIES.with(|e| e.borrow().clone());
-    let table = ModuleTable(MODULES.with(|m| m.borrow().clone()), flags & 4 != 0, Vec::new());
+    // what was said for this build, and for no other
+    let entries = ENTRIES.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    let mut table = ModuleTable(MODULES.with(|m| std::mem::take(&mut *m.borrow_mut())), flags & 4 != 0, Vec::new());
+    with_std(&mut table);
     let (code, out) = match compiler::compile(&entries, &table, flags & 1 != 0, flags & 2 != 0) {
         Ok(made) => (0, made.wat),
         Err(said) => (1, said),
     };
     answer(out);
     code
+}
+
+/// The binary of a WAT (the `wat` crate): 0, the bytes are the answer; 1, what is wrong is.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wtsc_wat(ptr: *mut u8, len: usize) -> u32 {
+    let text = unsafe { text(ptr, len) };
+    unsafe { free(ptr, len) };
+    match wat::parse_str(&text) {
+        Ok(bytes) => {
+            answer(bytes);
+            0
+        }
+        Err(e) => {
+            answer(e.to_string());
+            1
+        }
+    }
 }
