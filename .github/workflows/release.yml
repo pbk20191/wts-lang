@@ -1,6 +1,6 @@
-# The archives that are handed out (release/), built and tried on each machine. A tag v<version> also makes a draft of a release with
-# them, which nobody sees until it is published by hand; a pull request that changes what goes into them, or a run by hand, makes and
-# tries them and leaves them with the run. A push to main starts nothing here. release/RELEASING.md has the steps.
+# The archives that are handed out (release/), built and tried on each machine. A run by hand (Actions, release, Run workflow) also makes a
+# draft of a release with them, which nobody sees until it is published by hand, and so does a tag v<version>; a pull request that changes
+# what goes into them makes and tries them and leaves them with the run. A push to main starts nothing here. release/RELEASING.md has the steps.
 name: release
 on:
   push:
@@ -22,13 +22,37 @@ on:
       - lang/std/**
       - examples/hello/**
   workflow_dispatch:
+    inputs:
+      draft:
+        description: Make a draft of the release (without it, the files are left with the run)
+        type: boolean
+        default: true
 permissions:
   contents: read
 env:
   BINARYEN: version_134.a
   RUST: 1.100.1
 jobs:
+  # what there is to do: nothing for the tag that GitHub makes as a draft is published (release/draft.mjs)
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      make: ${{ steps.plan.outputs.make }}
+      draft: ${{ steps.plan.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - id: plan
+        run: node release/draft.mjs plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
   archive:
+    needs: plan
+    if: needs.plan.outputs.make == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -110,6 +134,8 @@ jobs:
           compression-level: 0
   # the Wasm module of compiler-wasm: in the extension of VS Code (.vsix), and by itself for a page (.zip)
   wasm:
+    needs: plan
+    if: needs.plan.outputs.make == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -161,20 +187,23 @@ jobs:
           npm install --prefix tools --no-audit --no-fund --ignore-scripts @vscode/test-electron@4.0.0
           ${{ runner.os == 'Windows' && '"$SYSTEMROOT/System32/tar.exe"' || 'tar' }} -xf got/wtsc-* -C got
           ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node test/tools/vscode.mjs got/*.vsix tools got/wtsc-*-${{ matrix.machine }}
-  # a tag alone: the release as a draft, marked as a prerelease. To publish it is for a person, on its page
+  # the release as a draft, with no tag of its own. To publish it is for a person, on its page
   draft:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [archive, wasm, vscode]
+    needs: [plan, archive, wasm, vscode]
+    if: needs.plan.outputs.draft == 'true'
+    concurrency: { group: release-draft }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
       - run: |
           (cd out && sha256sum * | tee ../SHA256SUMS)
           mv SHA256SUMS out/
-          gh release create "$GITHUB_REF_NAME" out/* --draft --prerelease --verify-tag --title "wtsc ${GITHUB_REF_NAME#v}" --notes-file release/NOTES.md
+          node release/draft.mjs make out
         env: { GH_TOKEN: "${{ github.token }}" }
