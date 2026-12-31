@@ -46,4 +46,6 @@ server.closeAllConnections(); server.close();
 for (let i = 0; i < 20; i++) try { rmSync(profile, { recursive: true, force: true }); break; } catch { await new Promise((r) => setTimeout(r, 250)); }
 console.log(`playground in ${result.agent ?? which}`);
 for (const step of result.steps ?? []) console.log(`  ✔ ${step}`);
-if (!result.ok) { console.log(`  ✖ ${result.error}`); process.exit(1); }
+if (!result.ok) console.log(`  ✖ ${result.error}`);
+// the timers of the race above would keep Node for minutes
+process.exit(result.ok ? 0 : 1);
