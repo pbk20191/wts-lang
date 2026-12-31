@@ -51,7 +51,8 @@ npm test
 fifth smaller.
 
 `wtsc build` keeps each build in `.wts-cache/` beside the first file given, and reads the same build back from there (env `WTSC_CACHE=off`
-turns it off; `wtsc cache clean` empties it; docs/language.md, section 22).
+turns it off; `wtsc cache clean` empties it; docs/language.md, section 22). `wtsc opt a.wat --preset dev -o a.wasm` runs `wasm-opt` through the
+same cache (`--preset release` for what is handed out); so do the tests, which find in a second `npm test` nearly every module they optimised before.
 
 A module runs where Wasm GC does; each feature beyond that is named at the build and is off unless it is: `exceptions`, `jsString`,
 `threads`, `memory64`, `multiMemory`, `relaxedSimd`, `jspi` .. (docs/language.md has the table with the browsers).

@@ -51,7 +51,20 @@ jobs:
       # the language server of the browser, which test/wasm_lsp.test.mjs holds against wtsc lsp
       - run: cargo +1.100.1 build --profile small --target wasm32-unknown-unknown --manifest-path compiler-wasm/Cargo.toml
       - run: npm run hello
+      # the runs of wasm-opt that the tests kept (helpers.mjs opt(), the key of wtsc opt): a module that is made as before is not
+      # optimised again. Kept by the commit; a run takes what the last one left, and what it keeps beyond 64M goes
+      - uses: actions/cache@v4
+        with:
+          path: .wts-cache
+          key: "wts-opt-${{ matrix.os }}-${{ env.BINARYEN }}-${{ github.sha }}"
+          restore-keys: "wts-opt-${{ matrix.os }}-${{ env.BINARYEN }}-"
       - run: npm test
+        env: { WTSC_CACHE_SIZE: 64M }
+      # the same input makes the same output: wtsc build and wtsc opt (both presets, all cores and one) twice each without the cache,
+      # and through it, held against each other byte for byte
+      - name: determinism
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node test/tools/determinism.mjs
       # the same tests in JavaScriptCore: on Linux alone, with the compiler that is built above, also where a test failed in Node
       - uses: oven-sh/setup-bun@v2
         if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
