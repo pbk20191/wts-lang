@@ -1,7 +1,8 @@
 //! `private` and `protected`: who may name a member. Nothing is made of them in the module; a source that names a member where it
 //! says it may not be named is refused, as TypeScript refuses it. `private`: inside the class that declares it, of whatever copy of a
 //! generic. `protected`: inside that class and those below it; and a member of the object is named through an object of the class
-//! the code stands in, or of one below it.
+//! the code stands in, or of one below it. Where the code stands is where it is written: a static method and a closure in a
+//! method are code of the class.
 
 use oxc_ast::ast::*;
 use oxc_span::Span;
@@ -30,6 +31,12 @@ impl<'a> Compiler<'a> {
         None
     }
 
+    /// The class whose code [at] stands in: the innermost class around it in the text, also in a static method or a closure.
+    fn class_around(&self, at: Span) -> Option<ClassId> {
+        let around = |c: &&crate::compiler::Class<'a>| c.decl.span.start <= at.start && at.end <= c.decl.span.end;
+        self.classes.iter().filter(around).min_by_key(|c| c.decl.span.size()).map(|c| c.me.id)
+    }
+
     /// The two are one class, perhaps two copies of one generic.
     fn same_class(&self, a: ClassId, b: ClassId) -> bool {
         std::ptr::eq(self.classes[a].decl, self.classes[b].decl)
@@ -50,7 +57,10 @@ impl<'a> Compiler<'a> {
     /// [name] of [class] (of its objects, or `static`) is named at [at]: by code of the class it says, or `Err`.
     pub fn may_name(&self, class: ClassId, name: &str, is_static: bool, at: Span) -> Res<()> {
         let Some((owner, said)) = self.declared_access(class, name, is_static) else { return Ok(()) };
-        let here = self.frames.last().and_then(|f| f.class);
+        if said == TSAccessibility::Public {
+            return Ok(());
+        }
+        let here = self.class_around(at);
         let owner_name = &self.classes[owner].me.name;
         match said {
             TSAccessibility::Public => Ok(()),
