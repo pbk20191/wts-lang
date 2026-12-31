@@ -123,6 +123,7 @@ lang('errors: a declaration that is refused does not stop the build; what names 
     'export function h(): i32 { return "t"; }',
   ].join('\n')), [
     '2:17: Nope is not a class of this file',
+    '3:17: B is not open: write @open class B',
     '5:6: `number` is not in the subset: i32 or f64',
     '6:3: a class is indexed by an i32: [i: i32]: T',
     '7:18: `number` is not in the subset: i32 or f64',
@@ -134,6 +135,45 @@ lang('errors: a declaration that is refused does not stop the build; what names 
   assert.deepEqual(told('declarations_field', 'class P extends VObject { x: number; constructor() { super(); } }\nexport function f(): i32 { return "s"; }'), [
     '1:30: `number` is not in the subset: i32 or f64',
     '2:28: string returned where i32 is needed',
+  ]);
+});
+
+lang('errors: what is wrong with how the classes go together does not stop the build either', () => {
+  assert.deepEqual(told('linking', [
+    '@open class A extends VObject {',
+    '  n: i32 = 1;',
+    '  @open m(): i32 { return 1; }',
+    '  @open k(x: i32): i32 { return x; }',
+    '}',
+    'class B extends A {',
+    '  n: i32 = 2;',
+    '  p: i32 = 1;',
+    '  m(): i32 { return 2; }',
+    '  override k(x: f64): i32 { return 1; }',
+    '  override z(): i32 { return 3; }',
+    '}',
+    'abstract class S extends VObject { abstract area(): f64; }',
+    'class Q extends S { }',
+    'interface I { size(): i32; }',
+    '@open class R extends VObject implements I { size(): f64 { return 1.0; } }',
+    'class R2 extends R { }',
+    'export function f(b: B): i32 { return b.m() + b.k(1) + b.n; }',
+    'export function g(): i32 { const q = new Q(); const i: I = new R2(); return "s"; }',
+    'export function h(): i32 { return "t"; }',
+  ].join('\n')), [
+    '6:1: B: n is a field of A already',
+    '9:3: B.m is a method of a base too: it says override',
+    '10:3: B.k has other types than A.k: an override has the same',
+    '11:3: B.z says override, and no base of B has a z',
+    '16:46: R.size has other types than I.size: it has the same',
+    '14:1: Q has no method area, which the abstract class S asks for',
+    '19:70: string returned where i32 is needed',
+    '20:28: string returned where i32 is needed',
+  ]);
+  // a class that extends one whose constructor is refused: its super(..) is not refused again
+  assert.deepEqual(told('linking_super', '@open class M extends VObject { constructor(private z: i32) { super(); } }\nclass L extends M { constructor(n: i32) { super(n); } }\nexport function f(): i32 { return "s"; }'), [
+    '1:45: a field is declared in the class, and what is kept is seen: z: T; constructor(z: T) { this.z = z; }',
+    '3:28: string returned where i32 is needed',
   ]);
 });
 

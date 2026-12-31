@@ -550,6 +550,10 @@ impl<'a> Visit<'a> for Names<'a> {
         walk::walk_static_member_expression(self, m);
     }
 
+    fn visit_super(&mut self, _: &Super) {
+        self.members.push("super");
+    }
+
     fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
         self.members.push("[]");
         walk::walk_computed_member_expression(self, m);

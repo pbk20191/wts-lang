@@ -600,8 +600,12 @@ wasm-opt a.wat $(wtsc binaryen-flags) --closed-world --type-unfinalizing -O2 --t
   declared or assigned is not refused for that again; nor is the translation of a declaration in which something was found before. A declaration that is
   refused (a class whose base is no class, a field or parameter of a type that is not in the subset, a member that is not one) is told, and the build goes on
   without it: what names it later (the function, the class, the member, `new C(..)`, `o[i]` of a class whose index is refused, a class below one whose base
-  is refused) is not refused for that again. What is wrong with how the classes go together (a table of methods, an override) stops the build there.
-  At most 20 are told, and how many more there are. The language server is told the same lines.
+  is refused) is not refused for that again. So is what is wrong with how the classes go together: a field that a base has already, an override that
+  does not say so or overrides nothing, one of other types, a class that does not have what its interface or its abstract base asks for (it is then
+  read as one that does not implement that interface, and what makes one is not refused again), a member less public than above. The classes are linked as
+  if each were written as it has to be. What still stops the build: a class or interface that extends itself, an import or a name that is not
+  found, the copies of a generic that have no end, what is wrong with the enums and constants, with the memories, the classes shared with another
+  module and the binaries of `--wasm`. At most 20 are told, and how many more there are. The language server is told the same lines.
 - **The cache of builds.** `wtsc build` keeps what it makes in `.wts-cache/`, in the folder of the first file given, and the same build again is read back
   from there: the same module to the byte, without parsing a file. It is found by the compiler itself, the arguments, the binaries of `--wasm`, and the texts of
   every file the build read, the standard library's too; for those it keeps the graph of the last build, each file with the hash of its text and what it

@@ -87,18 +87,24 @@ impl<'a> Compiler<'a> {
             }
         }
         self.env = Env::default();
-        // a class below one whose base was refused is not what it says either
-        if !self.broken.is_empty() {
-            for class in 0..self.classes.len() {
-                let named = |c: ClassId| self.classes[c].decl.id.as_ref().map(|id| id.name.as_str());
-                if named(class).is_some_and(|n| !self.broken.contains(n)) && self.bases(class).skip(1).any(|b| named(b).is_some_and(|n| self.broken.contains(n))) {
-                    let (name, at) = (named(class).expect("named"), self.classes[class].decl.span);
-                    self.broken.insert(name);
-                    self.broken_at.push(at);
-                }
+        self.break_below();
+        self.check_exports()
+    }
+
+    /// A class below one that was refused (its base, its constructor, an interface it does not stand for) is not what it says either:
+    /// what names it is not told again.
+    pub fn break_below(&mut self) {
+        if self.broken.is_empty() {
+            return;
+        }
+        for class in 0..self.classes.len() {
+            let named = |c: ClassId| self.classes[c].decl.id.as_ref().map(|id| id.name.as_str());
+            if named(class).is_some_and(|n| !self.broken.contains(n)) && self.bases(class).skip(1).any(|b| named(b).is_some_and(|n| self.broken.contains(n))) {
+                let (name, at) = (named(class).expect("named"), self.classes[class].decl.span);
+                self.broken.insert(name);
+                self.broken_at.push(at);
             }
         }
-        self.check_exports()
     }
 
     fn check_exports(&self) -> Res<()> {
@@ -306,8 +312,13 @@ impl<'a> Compiler<'a> {
         // each member on its own: one that is refused is told, and what names it later is not (Compiler::declared)
         for member in &decl.body.body {
             let name = match (member, member.property_key()) {
-                // what is made with it: `new C(..)`
-                (ClassElement::MethodDefinition(m), _) if m.kind == MethodDefinitionKind::Constructor => me,
+                // what is made with it: `new C(..)`, and super(..) of a class below
+                (ClassElement::MethodDefinition(m), _) if m.kind == MethodDefinitionKind::Constructor => {
+                    let done = self.declare_member(class, member);
+                    let names: Vec<_> = me.into_iter().chain(["super"]).collect();
+                    self.declared(done, &names, member.span())?;
+                    continue;
+                }
                 (_, Some(PropertyKey::StaticIdentifier(id))) => Some(id.name.as_str()),
                 // what is indexed by it: `o[i]` (statements.rs, Names)
                 (ClassElement::TSIndexSignature(_), _) => Some("[]"),
@@ -491,6 +502,8 @@ impl<'a> Compiler<'a> {
             }
             self.order.extend(chain.into_iter().rev());
         }
+        // each class, field and method on its own: what is refused is told (Compiler::declared), and the classes are linked as if it
+        // were written as it has to be, so that what comes after reads them as it reads any
         for class in self.order.clone() {
             self.link_fields(class)?;
             self.check_generic(class)?;
@@ -499,6 +512,7 @@ impl<'a> Compiler<'a> {
             }
         }
         self.link_interfaces()?;
+        self.break_below();
         self.check_abstract()?;
         self.link_slots()?;
         for class in self.order.clone() {
@@ -514,14 +528,18 @@ impl<'a> Compiler<'a> {
             let mine = self.classes[class].me.name.clone();
             if self.classes[class].plain && let Some(m) = self.classes[class].methods.iter().find(|m| m.is_abstract()) {
                 let (at, name) = (m.decl.span, m.name);
-                self.needs_base(class, at, format!("{mine}.{name} is abstract: a class below overrides it"))?;
+                let done = self.needs_base(class, at, format!("{mine}.{name} is abstract: a class below overrides it"));
+                self.declared(done, &[name], at)?;
             }
             if decl.r#abstract {
                 continue;
             }
             let said: Vec<_> = self.bases(class).flat_map(|c| self.classes[c].methods.iter().map(|m| (m.name, m.class.name.clone()))).collect();
             if let Some((name, theirs)) = said.into_iter().find(|(name, _)| self.method(class, name).is_some_and(Method::is_abstract)) {
-                return self.fail(decl.span, format!("{mine} has no method {name}, which the abstract class {theirs} asks for"));
+                // nothing of it is made: what makes one is not told again
+                let refused = self.fail(decl.span, format!("{mine} has no method {name}, which the abstract class {theirs} asks for"));
+                let me = decl.id.as_ref().map(|id| id.name.as_str());
+                self.declared(refused, me.as_slice(), decl.span)?;
             }
         }
         Ok(())
@@ -537,11 +555,13 @@ impl<'a> Compiler<'a> {
                 }
                 let (params, ret, span, name) = (m.params.clone(), m.ret.clone(), m.decl.span, m.name);
                 if self.classes[class].plain {
-                    self.needs_base(class, span, format!("{}.{name} is open", self.classes[class].me.name))?;
+                    let done = self.needs_base(class, span, format!("{}.{name} is open", self.classes[class].me.name));
+                    self.declared(done, &[name], span)?;
                 }
                 if !self.is_open(class) && self.needs_base.is_none() && !crate::groups::COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
                     let mine = &self.classes[class].me.name;
-                    return self.fail(span, format!("{mine}.{name} is open and {mine} is not: write @open class {mine}, or take the mark away"));
+                    let refused = self.fail(span, format!("{mine}.{name} is open and {mine} is not: write @open class {mine}, or take the mark away"));
+                    self.declared(refused, &[name], span)?;
                 }
                 let kind = self.types.method(params.iter().map(|p| &p.ty), &ret);
                 self.classes[class].methods[at].asked = Some(kind);
@@ -560,17 +580,24 @@ impl<'a> Compiler<'a> {
         for f in self.classes[class].fields.clone() {
             if let Some(same) = all.iter().find(|g| g.name == f.name) {
                 let owner = self.classes[same.owner].me.name.clone();
-                return self.fail(self.classes[class].decl.span, format!("{}: {} is a field of {owner} already", self.classes[class].me.name, f.name));
+                let refused = self.fail(self.classes[class].decl.span, format!("{}: {} is a field of {owner} already", self.classes[class].me.name, f.name));
+                // the one of the base stays
+                self.declared(refused, &[f.name], f.at)?;
+                continue;
             }
             all.push(f);
         }
         for kind in ["get", "set"] {
             if let Some(f) = all.iter().find(|f| self.accessor(class, kind, f.name).is_some()) {
-                return self.fail(self.classes[class].decl.span, format!("{}: {} is a field and a {kind}ter", self.classes[class].me.name, f.name));
+                let (name, at) = (f.name, f.at);
+                let refused = self.fail(self.classes[class].decl.span, format!("{}: {name} is a field and a {kind}ter", self.classes[class].me.name));
+                self.declared(refused, &[name], at)?;
             }
         }
         self.classes[class].all_fields = all;
-        self.check_index(class)
+        let done = self.check_index(class);
+        let at = self.classes[class].index.map_or(self.classes[class].decl.span, |s| s.span);
+        self.declared(done, &["[]"], at)
     }
 
     /// The `[i: i32]: T` that holds for [class].
@@ -597,7 +624,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// A generic method is called by its name alone, by the class that is known: one above or below with that name would be another.
-    fn check_generic(&self, class: ClassId) -> Res<()> {
+    fn check_generic(&mut self, class: ClassId) -> Res<()> {
         for m in &self.classes[class].decl.body.body {
             let ClassElement::MethodDefinition(m) = m else { continue };
             if m.r#static || m.kind == MethodDefinitionKind::Constructor {
@@ -608,7 +635,14 @@ impl<'a> Compiler<'a> {
             let generic_above = |b: ClassId| !self.methods_of.is_empty() && self.methods_of.contains_key(format!("{}.{name}", self.classes[b].me.name).as_str());
             let other = self.bases(class).skip(1).find(|&b| generic_above(b) || (generic && self.own_method(b, name).is_some()));
             if let Some(b) = other {
-                return self.fail(m.span, format!("{}.{name}: {} has a method of that name, and one with type parameters is not overridden: another name", self.classes[class].me.name, self.classes[b].me.name));
+                let refused = self.fail(
+                    m.span,
+                    format!(
+                        "{}.{name}: {} has a method of that name, and one with type parameters is not overridden: another name",
+                        self.classes[class].me.name, self.classes[b].me.name
+                    ),
+                );
+                self.declared(refused, &[name], m.span)?;
             }
         }
         Ok(())
@@ -621,9 +655,12 @@ impl<'a> Compiler<'a> {
 
     fn link_method(&mut self, class: ClassId, index: usize) -> Res<()> {
         let m = self.classes[class].methods[index].clone();
+        // what is refused is told, and the method is linked as an override is where there is one above, a method of its own where not
+        let (names, at) = ([m.name.split_once(':').map_or(m.name, |(_, n)| n)], m.decl.span);
         let up = self.classes[class].base.and_then(|b| self.method(b, m.name).cloned());
         if up.is_some() != m.decl.r#override {
-            self.needs_override(class, &m, up.is_some())?;
+            let done = self.needs_override(class, &m, up.is_some());
+            self.declared(done, &names, at)?;
         }
         let Some(base) = self.classes[class].base else { return Ok(()) };
         if let Some((kind, name)) = m.name.split_once(':')
@@ -631,18 +668,22 @@ impl<'a> Compiler<'a> {
             && self.accessor(base, other, name).is_some()
             && self.accessor(class, other, name).is_some_and(|o| o.class.id != class)
         {
-            return self.fail(m.decl.span, format!("{}.{name} hides the {other}ter of its base in JavaScript: it is written here too", self.classes[class].me.name));
+            let refused = self.fail(m.decl.span, format!("{}.{name} hides the {other}ter of its base in JavaScript: it is written here too", self.classes[class].me.name));
+            self.declared(refused, &names, at)?;
         }
         let Some(up) = self.method(base, m.name).cloned() else { return Ok(()) };
         if self.classes[class].plain {
             let (mine, theirs, name) = (self.classes[class].me.name.clone(), up.class.name.clone(), m.name);
-            self.needs_base(class, m.decl.span, format!("{mine}.{name} overrides {theirs}.{name}"))?;
+            let done = self.needs_base(class, m.decl.span, format!("{mine}.{name} overrides {theirs}.{name}"));
+            self.declared(done, &names, at)?;
         }
         if m.decl.value.r#async != up.decl.value.r#async {
-            return self.fail(m.decl.span, format!("{} is async in one class and not in the other: an override is as the method above", m.name));
+            let refused = self.fail(m.decl.span, format!("{} is async in one class and not in the other: an override is as the method above", m.name));
+            self.declared(refused, &names, at)?;
         }
         self.classes[class].methods[index].intro = up.intro;
-        self.overrides_open(up.intro, m.name, m.decl.span)?;
+        let done = self.overrides_open(up.intro, m.name, m.decl.span);
+        self.declared(done, &names, at)?;
         let mut m = m;
         if matches!(&up.ret, Type::Opt(inner) if inner.is_same(&m.ret)) && m.ret.is_strict() {
             m.said = Some(std::mem::replace(&mut m.ret, up.ret.clone()));
@@ -650,10 +691,12 @@ impl<'a> Compiler<'a> {
             (stored.ret, stored.said) = (m.ret.clone(), m.said.clone());
         }
         if self.same_types(&up.params, &up.ret, &m) {
-            return self.check_defaults(&up, &m);
+            let done = self.check_defaults(&up, &m);
+            return self.declared(done, &names, at);
         }
         let (mine, theirs, name) = (&self.classes[class].me.name, &up.class.name, m.name);
-        self.fail(m.decl.span, format!("{mine}.{name} has other types than {theirs}.{name}: an override has the same"))
+        let refused = self.fail(m.decl.span, format!("{mine}.{name} has other types than {theirs}.{name}: an override has the same"));
+        self.declared(refused, &names, at)
     }
 
     /// A call fills in what the class it knows says; an override that says something else would not be asked.

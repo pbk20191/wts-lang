@@ -764,13 +764,17 @@ impl Told {
                 (place, _) => each.push((place, line.to_string())),
             }
         }
+        // a place that another reading told of is told once; one reading may tell of a place twice (two fields of a class)
+        let mut here = HashSet::default();
         for (place, mut one) in each {
-            if place.is_some_and(|p| !self.places.insert(p.to_string())) || self.said.contains(&one) {
+            if place.is_some_and(|p| self.places.contains(p)) || self.said.contains(&one) {
                 continue;
             }
+            here.extend(place.map(str::to_string));
             one += after.unwrap_or_default();
             self.said.push(one);
         }
+        self.places.extend(here);
     }
 
     pub fn result(mut self) -> Res<()> {
@@ -997,7 +1001,9 @@ fn up_to_classes(compiler: &mut Compiler, loaded: &Loaded, modules: &ModuleTable
     compiler.or_told(|c| c.check_access_below())?;
     compiler.linked = true;
     for c in std::mem::take(&mut compiler.constraints) {
-        compiler.or_told(|compiler| compiler.check_constraint_now(&c))?;
+        // a copy whose type is refused for what its parameter extends: told, and the copy is read as made
+        let done = compiler.check_constraint_now(&c);
+        compiler.or_told(|compiler| compiler.declared(done, &[], c.at))?;
     }
     compiler.or_told(|c| c.check_foreign())?;
     compiler.mark_untaken();
@@ -1106,9 +1112,18 @@ impl<'a> Compiler<'a> {
         if self.broken.is_empty() {
             return false;
         }
-        let Some(at) = self.src.offset_of(refusal).and_then(|at| self.declaration_of(at)) else { return false };
-        self.broken_at.iter().any(|b| b.start < at.end && at.start < b.end)
-            || self.src.text_of(at).split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).any(|word| self.broken.contains(word))
+        let Some(offset) = self.src.offset_of(refusal) else { return false };
+        let Some(at) = self.declaration_of(offset) else { return false };
+        // of a class as a whole (`B: n is a field of A already`): another refusal of it is no more than that
+        let whole = self.is_class(at);
+        self.broken_at.iter().any(|b| if whole { b.start <= offset && offset < b.end } else { b.start < at.end && at.start < b.end })
+            || (!whole && self.src.text_of(at).split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).any(|word| self.broken.contains(word)))
+    }
+
+    /// [at] is the place of a class declaration of the top of a file.
+    fn is_class(&self, at: Span) -> bool {
+        self.classes.iter().any(|c| c.decl.span == at)
+            || self.files.iter().flat_map(|f| f.program.body.iter()).any(|s| oxc_span::GetSpan::span(s) == at && matches!(crate::syntax::top(s), crate::syntax::Top::Class { .. }))
     }
 
     /// A declaration that is refused, of [names], at [at]: what is wrong is told, and the build goes on without it. What names it
