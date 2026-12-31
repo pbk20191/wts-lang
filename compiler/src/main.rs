@@ -1,0 +1,394 @@
+//! The compiler of WebAssembly TypeScript (.wts; ../docs/language.md): a strict subset of TypeScript to WAT (Wasm GC); a small language
+//! server (lsp.rs); and the
+//! linker of Rust kernels with it.
+//!
+//! oxc parses the source. TypeScript's own checks (null flow, definite assignment ..) are made by `build --check`.
+
+mod absent;
+mod alias;
+mod ambient;
+mod bind;
+mod builtins;
+mod callee;
+mod calls;
+mod check;
+mod closures;
+mod compiler;
+mod constants;
+mod construct;
+mod declarations;
+mod decorators;
+mod emit;
+mod expressions;
+mod failure;
+mod features;
+mod untaken;
+mod files;
+mod foreign;
+mod generics;
+mod interfaces;
+mod intrinsics;
+mod iteration;
+mod link;
+mod locals;
+mod lsp;
+mod maybe;
+mod groups;
+mod hints;
+mod infer;
+mod meta;
+mod module;
+mod named;
+mod narrow;
+mod top;
+mod jspi;
+mod nulls;
+mod outside;
+mod segments;
+mod shared;
+mod places;
+mod simd;
+mod slice;
+mod sound;
+mod source;
+mod statements;
+mod strings;
+mod syntax;
+mod temporary;
+mod tuning;
+mod types;
+mod variables;
+mod vectorize;
+mod views;
+mod vobject;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+wtsc <source.EXT..> [-o out.wat] [--export-all]                             translate the files and what they import, to one module
+wtsc build <source.EXT..> [-o out.wat] [--export-all] [--check=<tsc>] [--reporter]     check with TypeScript 7 (or env WTSC_CHECK), then translate
+    --mirror <folder>: kept for that check, the sources under names that end in .ts; without it a temporary folder
+    --features=<a,b>: the features of Wasm that the module may use, each off unless named (docs/language.md has the table):
+        exceptions exceptionsLegacy jsString jsStringImports jspi memory64 multiMemory relaxedSimd threads; also as multi-memory.
+        +a,-b: with a and without b of what was said before (env WTSC_FEATURES is said first). A source reads them as $wts.feature.a
+    --define NAME=value: a setting of the build, a bool, an i32, an f64 (1.0) or a text: $wts.define.NAME in a source
+    -g: each statement, and what may trap, with its place in the source (wasm-opt -osm makes the source map)
+    --import <name>=<file.EXT>: what `from 'name'` is; <name>/=<folder>: what `from 'name/other'` is; as many as are needed, also of `files`
+    wtsc vobject <source.EXT..> [--import ..] [--write]: where `extends VObject` is missing (a class that is overridden or
+        implements an interface), one `file:line:column: Class` a line; with --write the files are changed
+    wtsc closures <source.EXT..> [--import ..] [--write]: the function types that are given a function which takes from around it
+        somewhere in the program: Closure<..> is written around each; the others stay bare references
+    wtsc open <source.EXT..> [--import ..] [--write]: the classes that another extends and the methods that another overrides, and that do not say @open; --write: written
+    wtsc nulls <source.EXT..> [--import ..] [--write]: where a value that may be null (`C | null`) is given where null is not
+        taken and no test before says that it is there: `!` is written after each
+    wtsc bind <x.wasm> [--module m] [-o m.d.EXT]: the file of declarations of a Wasm module: its struct types as classes, its
+        exported functions and globals
+    --wasm m=<x.wasm>: the binary of the declared module m. Its types are copied from it, and what is declared is held against it
+    --shared <file.EXT>: its classes are the same Wasm types in every module that is built with it (also: a class that a function
+        of a declared module takes or gives); as many as are needed
+    --codes <file>: written, what each code of trap() and assert() means: [{ code, at, message }]
+    --debug-checks: an index outside the count of a view, view<V>(p, count), stops the module, which then says which it was
+    --meta <file>: written, what the one who loads the module has to know and the binary does not say, as JSON: the features, the
+        imports and exports with the types of the source, which of them are async (JSPI), the defaults, the memories
+    --names <file>: written, the names of the classes: a list, typeId<C>() is the place in it
+wtsc files <source.EXT..>                                                  every file that goes into it, a line each
+wtsc bind-rust <source.EXT..> -o <gc.rs> [--module main] [--sig <file>] [--exports a,b]
+                                                                           the classes as Rust sees them; --sig: written, the types of the
+                                                                           kernel's exports, from their `declare function`
+wtsc link-rust <kernel.wasm> <gc module.wat|.wasm> -o <out.wasm> [--module main] [--sig <file>] [--wasm-opt=<path>]
+                                                                           Rust's module with references in place of numbers
+                                                                           (Binaryen: --wasm-opt, env WASM_OPT, or the PATH)
+wtsc lsp [--check=<tsc>] [--import ..]                                      a language server on stdin and stdout: what `build` refuses, hover,
+                                                                           definition, references, completion, the outline of a file
+wtsc split-debug <x.wasm> -o <small.wasm> --debug <x.debug.wasm>            the names and the address of the source map in a file of their own
+wtsc join-debug <small.wasm> <x.debug.wasm> -o <x.wasm>                     and back: no place in the code moves
+wtsc hints <source.EXT>                                                     what each name of the file is, and where it is declared: JSON for
+                                                                           an editor (lsp asks for it: hover, go to definition)
+`from 'std/list'`: the folder std of the language (--import std/=<folder>, env WTSC_STD, or the one beside the compiler).
+A source is TypeScript of the strict subset in a file .EXT (WebAssembly TypeScript); an import is written without it.";
+
+fn usage() -> String {
+    USAGE.replace("EXT", files::EXTENSION)
+}
+
+/// The arguments: those that stand alone, and `--name`, `--name value`, `--name=value`.
+#[derive(Default)]
+struct Arguments {
+    files: Vec<String>,
+    modules: files::ModuleTable,
+    out: Option<String>,
+    export_all: bool,
+    places: bool,
+    check: Option<String>,
+    signatures: Option<String>,
+    exports: Option<String>,
+    module: Option<String>,
+    wasm_opt: Option<String>,
+    codes: Option<String>,
+    names: Option<String>,
+    meta: Option<String>,
+    mirror: Option<String>,
+    write: bool,
+    every: bool,
+    debug: Option<String>,
+    wasm: Vec<(String, PathBuf)>,
+    features: Vec<&'static str>,
+    defines: Vec<(String, features::Define)>,
+}
+
+fn arguments(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
+    let mut out = Arguments::default();
+    // what a tool around the compiler gives all its builds; --features on the line goes on from it
+    if let Some(list) = from_environment("WTSC_FEATURES") {
+        features::read_features(&mut out.features, &list).map_err(|e| format!("WTSC_FEATURES: {e}"))?;
+    }
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name.to_string(), Some(value.to_string())),
+            _ => (arg.clone(), None),
+        };
+        if name == "--import" {
+            let value = value.or_else(|| args.next()).unwrap_or_default();
+            let Some((module, path)) = value.split_once('=').filter(|(m, p)| !m.is_empty() && !m.starts_with('.') && !p.is_empty()) else {
+                return Err(format!("--import {value}: a name and a file, --import lib=src/lib.{}\n{}", files::EXTENSION, usage()));
+            };
+            let path = std::path::absolute(path).map_err(|e| format!("{path}: {e}"))?;
+            out.modules.0.push((module.into(), path));
+            continue;
+        }
+        let place = match name.as_str() {
+            "--export-all" => {
+                out.export_all = true;
+                continue;
+            }
+            "--write" => {
+                out.write = true;
+                continue;
+            }
+            "--wasm" => {
+                let value = value.or_else(|| args.next()).unwrap_or_default();
+                let Some((module, path)) = value.split_once('=') else { return Err(format!("--wasm: module=file.wasm\n{}", usage())) };
+                out.wasm.push((module.to_string(), PathBuf::from(path)));
+                continue;
+            }
+            "--every" => {
+                out.every = true;
+                continue;
+            }
+            "--unsaved" => {
+                let (Some(file), Some(text)) = (value.or_else(|| args.next()), args.next()) else { return Err(format!("--unsaved: a file, and where its text lies\n{}", usage())) };
+                let file = files::normal(&std::path::absolute(&file).map_err(|e| format!("{file}: {e}"))?);
+                files::UNSAVED.lock().expect("one thread").push((file, text.into()));
+                continue;
+            }
+            "--shared" => {
+                let Some(path) = value.or_else(|| args.next()) else { return Err(format!("--shared: a file\n{}", usage())) };
+                out.modules.2.push(files::normal(&std::path::absolute(&path).map_err(|e| format!("{path}: {e}"))?));
+                continue;
+            }
+            "--reporter" => {
+                out.modules.1 = true;
+                continue;
+            }
+            "--features" => {
+                let Some(list) = value.or_else(|| args.next()) else { return Err(format!("--features: a list\n{}", usage())) };
+                features::read_features(&mut out.features, &list)?;
+                continue;
+            }
+            "--define" => {
+                let Some(text) = value.or_else(|| args.next()) else { return Err(format!("--define NAME=value\n{}", usage())) };
+                features::read_define(&mut out.defines, &text)?;
+                continue;
+            }
+            "--debug-checks" => {
+                views::CHECKS.store(true, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            "-g" => {
+                out.places = true;
+                continue;
+            }
+            "-o" => &mut out.out,
+            "--check" => &mut out.check,
+            "--sig" => &mut out.signatures,
+            "--exports" => &mut out.exports,
+            "--module" => &mut out.module,
+            "--wasm-opt" => &mut out.wasm_opt,
+            "--codes" => &mut out.codes,
+            "--names" => &mut out.names,
+            "--meta" => &mut out.meta,
+            "--mirror" => &mut out.mirror,
+            "--debug" => &mut out.debug,
+            _ if arg.starts_with('-') => return Err(format!("{arg} is not known here\n{}", usage())),
+            _ => {
+                out.files.push(arg);
+                continue;
+            }
+        };
+        *place = Some(value.or_else(|| args.next()).ok_or_else(|| format!("{name} needs a value\n{}", usage()))?);
+    }
+    Ok(out)
+}
+
+fn read<T>(path: &Path, how: impl FnOnce(&Path) -> std::io::Result<T>) -> Result<T, String> {
+    how(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write(path: &str, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| format!("{path}: {e}"))
+}
+
+fn from_environment(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// The files given. That each is there is said here: TypeScript would say it in more words.
+fn sources(args: &Arguments) -> Result<Vec<PathBuf>, String> {
+    if args.files.is_empty() {
+        return Err(usage());
+    }
+    args.files.iter().map(|f| read(Path::new(f), |p| std::fs::metadata(p)).and_then(|_| read(Path::new(f), |p| std::path::absolute(p)))).collect()
+}
+
+fn files(args: &Arguments) -> Result<(), String> {
+    for file in compiler::all_files(&sources(args)?, &args.modules)? {
+        println!("{}", file.display());
+    }
+    Ok(())
+}
+
+fn translate(args: Arguments, checked: bool) -> Result<(), String> {
+    let sources = sources(&args)?;
+    if checked && let Some(tsc) = args.check.or_else(|| from_environment("WTSC_CHECK")) {
+        check::check(&tsc, &sources, &args.modules, args.mirror.as_deref().map(Path::new))?;
+    }
+    let made = compiler::compile(&sources, &args.modules, args.export_all, args.places)?;
+    for (file, text) in [(&args.codes, made.codes), (&args.names, made.names), (&args.meta, made.meta)] {
+        if let Some(file) = file {
+            write(file, text)?;
+        }
+    }
+    match args.out {
+        Some(out) => write(&out, made.wat),
+        None => {
+            print!("{}", made.wat);
+            Ok(())
+        }
+    }
+}
+
+fn bind_rust(args: Arguments) -> Result<(), String> {
+    let sources = sources(&args)?;
+    let Some(out) = &args.out else { return Err(usage()) };
+    let exports: Option<Vec<_>> = args.exports.as_ref().map(|e| e.split(',').map(str::trim).filter(|n| !n.is_empty()).collect());
+    let module = args.module.as_deref().unwrap_or("main");
+    if module == "gc" {
+        return Err("--module gc: the instructions have that name".into());
+    }
+    if exports.is_some() && args.signatures.is_none() {
+        return Err(format!("--exports needs --sig <file> to write to\n{}", usage()));
+    }
+    let (rust, signatures) = compiler::with_classes(&sources, &args.modules, true, |compiler| {
+        let signatures = args.signatures.as_ref().map(|_| bind::signatures(compiler, exports.as_deref())).transpose()?;
+        Ok((bind::rust(compiler, &compiler::shown(&sources), module), signatures))
+    })?;
+    write(out, rust)?;
+    match (args.signatures, signatures) {
+        (Some(file), Some(text)) => write(&file, text),
+        _ => Ok(()),
+    }
+}
+
+fn split_debug(args: &Arguments) -> Result<(), String> {
+    let ([file], Some(out), Some(debug)) = (args.files.as_slice(), &args.out, &args.debug) else { return Err(usage()) };
+    let (small, cut) = slice::split(&read(Path::new(file), |p| std::fs::read(p))?)?;
+    write(debug, &cut)?;
+    write(out, &small)?;
+    println!("split-debug: {} bytes in {out}, {} in {debug}", small.len(), cut.len());
+    Ok(())
+}
+
+fn join_debug(args: &Arguments) -> Result<(), String> {
+    let ([small, debug], Some(out)) = (args.files.as_slice(), &args.out) else { return Err(usage()) };
+    write(out, slice::join(&read(Path::new(small), |p| std::fs::read(p))?, &read(Path::new(debug), |p| std::fs::read(p))?)?)
+}
+
+fn link_rust(args: Arguments) -> Result<(), String> {
+    let ([kernel, gc], Some(out)) = (args.files.as_slice(), &args.out) else { return Err(usage()) };
+    let wasm_opt = args.wasm_opt.or_else(|| from_environment("WASM_OPT")).unwrap_or_else(|| "wasm-opt".into());
+    let signatures = match &args.signatures {
+        Some(file) => Some(read(Path::new(file), |p| std::fs::read_to_string(p))?),
+        None => None,
+    };
+    let linked = link::link(&wasm_opt, Path::new(kernel), Path::new(gc), args.module.as_deref().unwrap_or("main"), signatures.as_deref())?;
+    write(out, &linked.wasm)?;
+    println!("link-rust: {} params and locals hold a reference, {} calls became instructions", linked.references, linked.calls);
+    Ok(())
+}
+
+/// `from 'std/list'`, where the arguments do not say it: env WTSC_STD, else the folder beside the compiler (`std`, as it is handed
+/// out; `lang/std` of the checkout it was built in).
+fn standard(modules: &mut files::ModuleTable) {
+    if modules.0.iter().any(|(name, _)| name == "std/") {
+        return;
+    }
+    let beside = || {
+        let exe = std::env::current_exe().ok()?;
+        ["std", "../../../lang/std"].iter().map(|way| files::normal(&exe.with_file_name("").join(way))).find(|folder| folder.is_dir())
+    };
+    if let Some(folder) = from_environment("WTSC_STD").map(PathBuf::from).or_else(beside) {
+        modules.0.push(("std/".into(), folder));
+    }
+}
+
+fn run() -> Result<(), String> {
+    if let Some(text) = std::env::args().nth(1).and_then(|a| simd::written(&a).or_else(|| builtins::written(&a))) {
+        print!("{text}");
+        return Ok(());
+    }
+    let mut args = std::env::args().skip(1).peekable();
+    let command = args.next_if(|a| ["build", "files", "bind-rust", "link-rust", "lsp", "binaryen-flags", "vobject", "closures", "nulls", "open", "bind", "hints", "split-debug", "join-debug"].contains(&a.as_str()));
+    if command.as_deref() == Some("lsp") {
+        return lsp::serve(args.collect());
+    }
+    if command.as_deref() == Some("binaryen-flags") {
+        let args = arguments(args)?;
+        features::set(args.features, args.defines)?;
+        println!("{}", features::binaryen());
+        return Ok(());
+    }
+    let mut args = arguments(args)?;
+    features::set(std::mem::take(&mut args.features), std::mem::take(&mut args.defines))?;
+    standard(&mut args.modules);
+    let _ = foreign::WASM.set(std::mem::take(&mut args.wasm));
+    match command.as_deref() {
+        Some("bind-rust") => bind_rust(args).map_err(|e| format!("bind-rust: {e}")),
+        Some("files") => files(&args),
+        Some("bind") => match args.files.as_slice() {
+            [file] => foreign::bind(file, args.module.as_deref(), args.out.as_deref()).map_err(|e| format!("bind: {e}")),
+            _ => Err(usage()),
+        },
+        Some("vobject") => vobject::fix(&sources(&args)?, &args.modules, args.write),
+        Some("closures") => closures::fix(&sources(&args)?, &args.modules, args.write),
+        Some("nulls") => nulls::fix(&sources(&args)?, &args.modules, args.write),
+        Some("open") => groups::fix(&sources(&args)?, &args.modules, args.write),
+        Some("hints") => hints::print(&sources(&args)?, &args.modules, args.every),
+        Some("split-debug") => split_debug(&args).map_err(|e| format!("split-debug: {e}")),
+        Some("join-debug") => join_debug(&args).map_err(|e| format!("join-debug: {e}")),
+        Some("link-rust") => link_rust(args).map_err(|e| format!("link-rust: {e}")),
+        Some(_) => translate(args, true),
+        None => translate(args, false),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}

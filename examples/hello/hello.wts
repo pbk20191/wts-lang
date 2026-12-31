@@ -1,0 +1,22 @@
+// A first program in WebAssembly TypeScript: a class, the std list, strings of the host, and a function of the host.
+//   node run.mjs        (from this folder; see run.mjs for what it needs)
+import { List } from 'std/list';
+import './host.d';
+import { print } from 'host';
+
+
+class Greeter {
+  readonly names: List<string> = new List<string>();
+  add(name: string): void { this.names.push(name); }
+  /** Greets each, and says how many there were. */
+  greet(): i32 {
+    for (const name of this.names) print(`Hello, ${name}!`);
+    return this.names.length;
+  }
+}
+
+// To the host an object of ours has no name: unknown is anyref, cast once where it comes back.
+export function make(): unknown { return new Greeter(); }
+export function add(g: unknown, name: string): void { (g as Greeter).add(name); }
+export function greet(g: unknown): i32 { return (g as Greeter).greet(); }
+export function fib(n: i32): i32 { return n < 2 ? n : fib(n - 1) + fib(n - 2); }

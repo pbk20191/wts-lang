@@ -1,0 +1,62 @@
+// Keys that are objects, by what they are and not by what they hold; or doubles. Wasm has no number for an object, so a key is searched
+// for from the front: for a few keys. Beside that it is an IntMap, and it keeps the order in which the keys came.
+export @open class ObjMap<K, V> extends VObject {
+  _keys: K[];
+  _values: V[];
+  /** One zero or null, as IntMap has it. */
+  readonly _none: V[];
+  readonly _noKey: K[];
+  _n: i32 = 0;
+
+  constructor(room: i32 = 8) { super();
+    this._keys = new Array<K>(room);
+    this._values = new Array<V>(room);
+    this._none = new Array<V>(1);
+    this._noKey = new Array<K>(1);
+  }
+
+  get length(): i32 { return this._n; }
+
+  @open slot(key: K): i32 {
+    for (let i = 0; i < this._n; i++) if (this._keys[i] === key) return i;
+    return -1;
+  }
+  has(key: K): bool { return this.slot(key) >= 0; }
+  get(key: K, otherwise: V): V {
+    const s = this.slot(key);
+    return s < 0 ? otherwise : this._values[s];
+  }
+  keyAt(slot: i32): K { return this._keys[slot]; }
+  valueAt(slot: i32): V { return this._values[slot]; }
+  next(from: i32): i32 { return from < this._n ? from : -1; }
+
+  @open set(key: K, v: V): void {
+    const s = this.slot(key);
+    if (s >= 0) { this._values[s] = v; return; }
+    if (this._n == this._keys.length) {
+      const keys = this._keys, values = this._values, size = this._n < 4 ? 8 : this._n * 2;
+      array_copy(this._keys = new Array<K>(size), 0, keys, 0, this._n);
+      array_copy(this._values = new Array<V>(size), 0, values, 0, this._n);
+    }
+    this._keys[this._n] = key;
+    this._values[this._n++] = v;
+  }
+
+  /** Whether it was there. Those after it move down by one. */
+  @open remove(key: K): bool {
+    const s = this.slot(key);
+    if (s < 0) return false;
+    this._n--;
+    array_copy(this._keys, s, this._keys, s + 1, this._n - s);
+    array_copy(this._values, s, this._values, s + 1, this._n - s);
+    array_clear(this._keys, this._n, 1);
+    array_clear(this._values, this._n, 1);
+    return true;
+  }
+
+  @open clear(): void {
+    array_clear(this._keys, 0, this._n);
+    array_clear(this._values, 0, this._n);
+    this._n = 0;
+  }
+}

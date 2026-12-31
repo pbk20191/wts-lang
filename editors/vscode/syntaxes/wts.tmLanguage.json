@@ -1,0 +1,5 @@
+{
+  "name": "WebAssembly TypeScript",
+  "scopeName": "source.wts",
+  "patterns": [{ "include": "source.ts" }]
+}

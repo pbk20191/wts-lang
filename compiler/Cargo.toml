@@ -1,0 +1,32 @@
+[package]
+name = "wtsc"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license-file = "../LICENSE"
+description = "wtsc, the compiler of WebAssembly TypeScript (.wts): a strict subset of TypeScript to WAT (Wasm GC), the linker of Rust kernels to it, and a small language server"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]
+
+[dependencies]
+oxc_allocator = "0.165.1"
+oxc_ast = "0.165.1"
+oxc_ast_visit = "0.165.1"
+oxc_parser = "0.165.1"
+oxc_span = "0.165.1"
+oxc_syntax = "0.165.1"
+wasm-encoder = { version = "=0.263.0", features = ["wasmparser"] }
+wasmparser = "=0.263.0"
+# `wtsc lsp` (src/lsp.rs)
+lsp-server = "0.7"
+lsp-types = "0.97"
+serde_json = "1"

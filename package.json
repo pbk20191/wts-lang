@@ -1,0 +1,19 @@
+{
+  "name": "wts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "WebAssembly TypeScript: the syntax of TypeScript, the machine of WebAssembly GC",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "cargo build --release --manifest-path compiler/Cargo.toml",
+    "test": "node --test \"test/*.test.mjs\"",
+    "hello": "node examples/hello/run.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

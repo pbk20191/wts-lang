@@ -1,0 +1,617 @@
+//! The state of one compilation, and its steps in order.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{Expression, Function, MethodDefinition, TSIndexSignature};
+use oxc_span::Span;
+
+use crate::constants::Constant;
+use crate::construct::Building;
+use crate::failure::Site;
+use crate::files::{File, ModuleTable, load};
+use crate::generics::{Env, Template};
+use crate::interfaces::{Interface, InterfaceId};
+use crate::named::Named;
+use crate::outside::{From, Memory};
+use crate::source::{Res, Source};
+use crate::strings::Strings;
+use crate::types::{ClassId, ClassRef, Pack, Type, TypeTables};
+use crate::variables::{Cells, find_cells};
+use crate::views::{Slot, ViewLayout};
+
+#[derive(Clone)]
+pub struct Param<'a> {
+    pub name: &'a str,
+    pub ty: Type,
+    /// Its name in the text.
+    pub at: Span,
+    /// `b: i32 = 4`: what a call that leaves it out gives, a constant or null.
+    pub default: Option<&'a Expression<'a>>,
+    pub named: Named,
+}
+
+#[derive(Clone)]
+pub struct Field<'a> {
+    pub name: &'a str,
+    pub ty: Type,
+    /// Kept in one or two bytes, and read as an i32.
+    pub pack: Option<Pack>,
+    pub init: Option<&'a Expression<'a>>,
+    /// The class that declares it: its initializer is read with that class's types.
+    pub owner: ClassId,
+    /// An immutable field of the struct.
+    pub readonly: bool,
+    /// Never null, and the constructor sets it before the object is there: the struct is made with it (construct.rs, promote).
+    pub strict: bool,
+    pub at: Span,
+    /// Of a view: where it is.
+    pub slot: Option<Slot>,
+}
+
+#[derive(Clone)]
+pub struct Method<'a> {
+    /// `get:x` and `set:x` for a getter and a setter: methods that are called without being named so.
+    pub name: &'a str,
+    pub class: ClassRef,
+    pub decl: &'a MethodDefinition<'a>,
+    pub params: Rc<[Param<'a>]>,
+    pub ret: Type,
+    /// The class that has a method of this name first, going down from the root.
+    pub intro: ClassId,
+    /// On the introducing method: it says `@open` or `abstract`, so it is a slot of the table. Said by the declaration alone.
+    pub is_virtual: bool,
+    /// On the introducing method: it is a slot, or an interface asks for it, by this function type (`$method.N.t`).
+    pub asked: Option<usize>,
+    /// An override that gives `T` where the one above gives `T | null`: `T`, and `ret` is that of the one above (the two
+    /// functions are of one type of Wasm). A call of this one by its own class is of `T`, with one test.
+    pub said: Option<Type>,
+}
+
+impl Method<'_> {
+    /// Only said, for those below to write.
+    pub fn is_abstract(&self) -> bool {
+        self.decl.r#type == oxc_ast::ast::MethodDefinitionType::TSAbstractMethodDefinition
+    }
+
+    pub fn wat_name(&self) -> String {
+        format!("${}.{}", self.class.name, self.name)
+    }
+}
+
+#[derive(Clone)]
+pub struct Constructor<'a> {
+    pub decl: &'a MethodDefinition<'a>,
+    pub params: Rc<[Param<'a>]>,
+}
+
+pub struct Class<'a> {
+    pub me: ClassRef,
+    pub decl: &'a oxc_ast::ast::Class<'a>,
+    pub env: Env<'a>,
+    pub base: Option<ClassId>,
+    /// Those it names itself.
+    pub implements: Vec<InterfaceId>,
+    /// Some class with the same root implements an interface: they extend `$interface`.
+    pub is_reached: bool,
+    /// It says `extends VObject` itself.
+    pub under_base: bool,
+    /// Not under VObject: a struct of its fields alone, with no table of methods (vobject.rs).
+    pub plain: bool,
+    pub fields: Vec<Field<'a>>,
+    /// Those of the bases first.
+    pub all_fields: Vec<Field<'a>>,
+    pub methods: Vec<Method<'a>>,
+    /// `[i: i32]: T`: `o[i]` is o.at(i) and o.set(i, v).
+    pub index: Option<&'a TSIndexSignature<'a>>,
+    /// `for..of` goes over it by `length` and `at(i)`.
+    pub is_iterated: bool,
+    /// Its values are addresses, not objects; and what the `[i: i32]` of one is.
+    pub view: Option<ViewLayout<'a>>,
+    pub element: Option<(Type, Slot)>,
+    pub constructor: Option<Constructor<'a>>,
+    /// The nearest class, itself or a base, that has a constructor.
+    pub constructor_owner: Option<ClassId>,
+    /// A constructor of it, or of a base, has a part that runs when the object is there.
+    pub rest: bool,
+    pub subclasses: Vec<ClassId>,
+    /// An object of it may come from another module, or go there (shared.rs).
+    pub shared: bool,
+    /// The methods of its table, by name.
+    pub slots: Vec<&'a str>,
+    /// The class whose table type it has.
+    pub table: ClassId,
+}
+
+pub struct FunctionDecl<'a> {
+    pub name: Rc<str>,
+    pub decl: &'a Function<'a>,
+    pub env: Env<'a>,
+    pub generic: bool,
+    /// `declare function`: a function of another module.
+    pub from: Option<From<'a>>,
+    /// The copy of a generic method: the class of its `this`.
+    pub this: Option<ClassRef>,
+    /// By this name, when the file is one that was given.
+    pub exported: Option<&'a str>,
+    pub params: Rc<[Param<'a>]>,
+    pub ret: Type,
+}
+
+#[derive(Clone)]
+pub struct Global<'a> {
+    pub name: Rc<str>,
+    pub ty: Type,
+    pub init: Option<&'a Expression<'a>>,
+    pub span: Span,
+    pub constant: bool,
+}
+
+/// An expression that is written: its code and its type.
+pub struct Value {
+    pub code: String,
+    pub ty: Type,
+}
+
+#[derive(Clone)]
+pub struct Local {
+    pub wat: String,
+    pub ty: Type,
+    pub constant: bool,
+    /// Nothing in the text assigns to it.
+    pub fixed: bool,
+    /// A closure takes it and it changes: the local holds a struct with the value.
+    pub cell: bool,
+}
+
+#[derive(Clone)]
+pub struct Capture {
+    pub wat: String,
+    /// Its Wasm type: that of the value, or of the cell.
+    pub wasm: String,
+    /// The local of the function around.
+    pub from: String,
+}
+
+/// What `break` and `continue` may leave.
+#[derive(Clone)]
+pub struct Leave<'a> {
+    pub on_break: String,
+    /// None: no loop, but a `switch` or a block with a name.
+    pub on_continue: Option<String>,
+    /// `name: for (..)`
+    pub label: Option<&'a str>,
+    /// A block: only `break name` leaves it.
+    pub by_name_only: bool,
+    /// The variables that have no value yet where a `break` leaves it (sound.rs): of all of them.
+    pub breaks: Option<std::collections::HashSet<String>>,
+}
+
+/// `finally { .. }` of a try that what is written stands in.
+#[derive(Clone, Copy)]
+pub struct Final<'a> {
+    pub body: &'a oxc_ast::ast::BlockStatement<'a>,
+    /// How many of these were open around the try.
+    pub leaves: usize,
+    pub scopes: usize,
+}
+
+/// The function that is being written.
+#[derive(Default, Clone)]
+pub struct Frame<'a> {
+    pub scopes: Vec<HashMap<&'a str, Local>>,
+    /// The variables declared with no value and not yet given one, by their Wasm names (sound.rs).
+    pub unset: HashSet<String>,
+    /// What was known not to be null at the end of the scope that was closed last (nulls.rs).
+    pub ended: HashSet<String>,
+    /// Of the loop that was written last: what its breaks left without a value, and what the end of its body did.
+    pub loop_out: (Option<HashSet<String>>, HashSet<String>),
+    pub locals: Vec<String>,
+    pub names: HashSet<String>,
+    pub class: Option<ClassId>,
+    pub ret: Option<Type>,
+    pub leaves: Vec<Leave<'a>>,
+    pub finals: Vec<Final<'a>>,
+    /// The name that the loop which comes next has.
+    pub label: Option<&'a str>,
+    pub counter: usize,
+    pub captures: Vec<Capture>,
+    /// The class whose constructor it is.
+    pub constructs: Option<ClassId>,
+    /// In `$C.new`, until the struct is made.
+    pub building: Option<Building<'a>>,
+    /// Where the optional chains that are being written go when something is null.
+    pub chains: Vec<String>,
+    /// In the copy of a generic for a function it is given (callee.rs): the parameter, that function, and the locals that hold
+    /// what the function takes from around it.
+    pub callees: HashMap<&'a str, (Rc<crate::types::Callee>, Vec<String>)>,
+    /// The variables of a type with `| null` that are known not to be null here, by their Wasm names: how many scopes were open
+    /// where that became known (nulls.rs).
+    pub there: HashMap<String, usize>,
+    /// Its name in the text, `$f`; nothing for a closure.
+    pub me: String,
+    /// How many `try` stand around what is written now.
+    pub tries: usize,
+    /// Where the calls start that are the last thing the function does (module.rs, tail calls).
+    pub last: HashSet<u32>,
+    /// How many rows the view in a local has, where it was said: a constant, or a local with it (views.rs).
+    pub counts: HashMap<String, String>,
+}
+
+pub struct Compiler<'a> {
+    pub arena: &'a Allocator,
+    pub src: Source<'a>,
+    pub files: Vec<File<'a>>,
+    pub export_all: bool,
+    /// Every statement, and what may trap in one, says its place in the source.
+    pub places: bool,
+    pub types: TypeTables,
+    pub classes: Vec<Class<'a>>,
+    pub class_ids: HashMap<Rc<str>, ClassId>,
+    pub interfaces: Vec<Interface<'a>>,
+    pub interface_ids: HashMap<Rc<str>, InterfaceId>,
+    /// The classes, a base before its subclasses.
+    pub order: Vec<ClassId>,
+    pub functions: Vec<FunctionDecl<'a>>,
+    pub function_ids: HashMap<Rc<str>, usize>,
+    pub globals: Vec<Global<'a>>,
+    pub global_ids: HashMap<Rc<str>, usize>,
+    /// The names of the enums, and all constants.
+    pub enums: HashSet<Rc<str>>,
+    pub constants: HashMap<Rc<str>, Constant<'a>>,
+    pub memories: Vec<Memory<'a>>,
+    /// The calls that an `await` stands before and that were not reached yet (jspi.rs).
+    pub awaiting: Vec<Span>,
+    /// The objects at the top that are written already (top.rs).
+    pub full: HashSet<Rc<str>>,
+    pub templates: HashMap<Rc<str>, Template<'a>>,
+    pub aliases: crate::alias::Aliases<'a>,
+    /// The types that were found for a generic, by the place of the call and the copy it stands in (infer.rs).
+    pub inferred: HashMap<(u32, String), Vec<Option<Type>>>,
+    /// What is wrong in the functions that were written so far.
+    pub errors: Vec<String>,
+    /// What the type parameters stand for here.
+    pub env: Env<'a>,
+    /// All copies of generics are found: no new one is made.
+    pub sealed: bool,
+    /// The calls through an interface that one function answers (interfaces.rs).
+    pub asked_sites: Vec<crate::interfaces::AskedSite>,
+    /// Copies of classes that an earlier reading needed, and those that this one does.
+    pub copies: Vec<Missing>,
+    pub missing: Vec<Missing>,
+    /// The generic methods among the templates, by the name they have there: their class (none for a static one).
+    pub methods_of: HashMap<Rc<str>, Option<ClassId>>,
+    /// What the editor is told of: the type of each expression, by where it stands (hints.rs).
+    pub hints: Option<HashMap<(u32, u32), Type>>,
+    pub depth: usize,
+    pub cells: Cells,
+    /// What the first part of a constructor hands to the rest.
+    pub splits: HashMap<ClassId, Vec<(&'a str, Local)>>,
+    /// The function being written, after those around it when it is a closure.
+    pub frames: Vec<Frame<'a>>,
+    pub closures: Vec<String>,
+    pub closure_types: Vec<String>,
+    pub closure_names: Vec<String>,
+    /// `wtsc closures`: each function type that is written, its signature, and whether `Closure<..>` is around it already.
+    pub fn_spans: Vec<(Span, usize, bool)>,
+    /// `wtsc closures`: what goes where (a function type to another, a type to the place it is written at), and what is a
+    /// closure for certain. By the address of the signature, the place in the text, or the signature's number.
+    pub fn_flows: std::cell::RefCell<Vec<(u64, u64)>>,
+    pub fn_roots: HashSet<u64>,
+    pub fn_keep: Vec<Rc<crate::types::Signature>>,
+    /// Inside the types of a generic or an array, where a function type is told apart by its signature alone.
+    pub type_depth: usize,
+    /// The generic copies that are not written: every call has its own (callee.rs).
+    /// The functions that say something to the optimiser, by their names in the text (tuning.rs).
+    pub hinted: HashMap<String, String>,
+    /// The value of a `const` that is being written: there `view<V>(p, count)` may say how many rows, and what it said.
+    pub counted: Option<Span>,
+    pub count: Option<String>,
+    /// An index of a view is looked at somewhere: the globals that say which one it was are in the module.
+    pub looks: bool,
+    pub shapes: HashSet<usize>,
+    /// The code for an argument that is a function given to such a copy, by the argument's place.
+    pub callee_args: HashMap<u32, String>,
+    /// The functions that have an object for where a Closure<..> is needed: made once, when the module starts.
+    pub wrapped: HashSet<String>,
+    /// The functions that are handed on as values: the type that each is written with (`$bare.N`, or one of another module).
+    pub function_types: HashMap<Rc<str>, (String, Option<Rc<crate::types::OuterFn>>)>,
+    pub strings: Strings,
+    /// Where it stops with a code.
+    pub sites: Vec<Site<'a>>,
+    /// The module has the tag `$thrown`.
+    pub throws: bool,
+    /// The features whose `if ($wts.feature.x)` is around what is being written (features.rs).
+    /// `wtsc vobject`: where `extends VObject` is missing, instead of refusing at the first.
+    /// The types, functions and globals of other Wasm modules (foreign.rs).
+    pub foreign: crate::foreign::Foreign<'a>,
+    pub needs_base: Option<Vec<(u32, &'static str)>>,
+    pub guards: Vec<&'static str>,
+    pub segments: crate::segments::Segments<'a>,
+    pub nulls: crate::nulls::Nulls,
+    /// The value of the assignment whose place is being found (sound.rs: null to a field).
+    pub assigned: Option<&'a oxc_ast::ast::Expression<'a>>,
+    pub whens: crate::features::Whens,
+    pub sound: crate::sound::Sound,
+    /// Functions and classes that are named only where the build does not go: not written (untaken.rs).
+    pub unwritten: HashSet<Rc<str>>,
+    /// Tables, tags, memories of our own, globals of the border, several results (module.rs).
+    pub module: crate::module::Module<'a>,
+}
+
+/// The files' names, for the first line of what is made of them.
+pub fn shown(entries: &[PathBuf]) -> String {
+    entries.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", ")
+}
+
+/// The module and what is written beside it.
+pub struct Made {
+    pub wat: String,
+    /// What each code it may stop with means.
+    pub codes: String,
+    /// The names of its classes.
+    pub names: String,
+    /// What the one who loads it has to know (meta.rs).
+    pub meta: String,
+}
+
+pub fn compile(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, places: bool) -> Res<Made> {
+    with_classes(entries, modules, export_all, |compiler| {
+        compiler.places = places;
+        let module = compiler.module(&shown(entries))?;
+        let module = compiler.number_sites(module);
+        Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
+    })
+}
+
+/// Every file that goes into the module of [entries].
+pub fn all_files(entries: &[PathBuf], modules: &ModuleTable) -> Res<Vec<PathBuf>> {
+    Ok(load(&Allocator::default(), entries, modules)?.1.into_iter().map(|f| f.path).collect())
+}
+
+/// Reads the files up to their classes, the classes' tables and what the functions are; [then] makes something of them.
+///
+/// A copy of a generic class that is written nowhere and that an inference needs (`new Box(5)`) is noted, and all is read again with
+/// it: classes are known before anything is translated. A copy that asks for another, and so on, stops at [DEEPEST].
+pub fn with_classes<T>(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, mut then: impl FnMut(&mut Compiler) -> Res<T>) -> Res<T> {
+    const DEEPEST: usize = 32;
+    let allocator = Allocator::default();
+    let mut copies: Vec<Missing> = Vec::new();
+    loop {
+        let (done, missing) = one_reading(&allocator, entries, modules, export_all, copies.clone(), &mut then);
+        let before = copies.len();
+        for one in missing {
+            if !copies.iter().any(|c| c.name == one.name) {
+                copies.push(one);
+            }
+        }
+        let rounds = copies[..before].last().map_or(0, |c| c.round);
+        if done.is_ok() || copies.len() == before || rounds >= DEEPEST {
+            return done;
+        }
+        copies[before..].iter_mut().for_each(|c| c.round = rounds + 1);
+    }
+}
+
+/// A copy of a class or an interface that is needed and was not made: the generic, and its types.
+#[derive(Clone)]
+pub struct Missing {
+    pub base: Rc<str>,
+    pub name: Rc<str>,
+    pub types: Vec<Type>,
+    /// In which reading it was met.
+    pub round: usize,
+}
+
+fn one_reading<'a, T>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleTable, export_all: bool, copies: Vec<Missing>, then: &mut impl FnMut(&mut Compiler) -> Res<T>) -> (Res<T>, Vec<Missing>) {
+    let (src, files) = match load(allocator, entries, modules) {
+        Ok(loaded) => loaded,
+        Err(e) => return (Err(e), Vec::new()),
+    };
+    let foreign = match crate::foreign::Foreign::load() {
+        Ok(foreign) => foreign,
+        Err(e) => return (Err(e), Vec::new()),
+    };
+    let cells = find_cells(files.iter().map(|f| f.program));
+    let mut compiler = Compiler {
+        arena: allocator,
+        src,
+        files,
+        export_all,
+        places: false,
+        types: TypeTables::default(),
+        classes: Vec::new(),
+        class_ids: HashMap::new(),
+        interfaces: Vec::new(),
+        interface_ids: HashMap::new(),
+        order: Vec::new(),
+        functions: Vec::new(),
+        function_ids: HashMap::new(),
+        globals: Vec::new(),
+        global_ids: HashMap::new(),
+        enums: HashSet::new(),
+        constants: HashMap::new(),
+        memories: Vec::new(),
+        full: HashSet::new(),
+        awaiting: Vec::new(),
+        templates: HashMap::new(),
+        aliases: crate::alias::Aliases::default(),
+        inferred: HashMap::new(),
+        errors: Vec::new(),
+        env: Env::default(),
+        sealed: false,
+        depth: 0,
+        cells,
+        splits: HashMap::new(),
+        frames: Vec::new(),
+        closures: Vec::new(),
+        closure_types: Vec::new(),
+        closure_names: Vec::new(),
+        fn_spans: Vec::new(),
+        fn_flows: Default::default(),
+        fn_roots: HashSet::new(),
+        fn_keep: Vec::new(),
+        type_depth: 0,
+        hinted: HashMap::new(),
+        counted: None,
+        count: None,
+        looks: false,
+        shapes: HashSet::new(),
+        callee_args: HashMap::new(),
+        wrapped: HashSet::new(),
+        function_types: HashMap::new(),
+        strings: Strings::default(),
+        sites: Vec::new(),
+        throws: false,
+        foreign,
+        needs_base: crate::vobject::COLLECT.load(std::sync::atomic::Ordering::Relaxed).then(Vec::new),
+        guards: Vec::new(),
+        segments: crate::segments::Segments::default(),
+        nulls: crate::nulls::Nulls::default(),
+        assigned: None,
+        whens: crate::features::Whens::default(),
+        sound: crate::sound::Sound::default(),
+        unwritten: HashSet::new(),
+        asked_sites: Vec::new(),
+        copies,
+        missing: Vec::new(),
+        methods_of: HashMap::new(),
+        hints: None,
+        module: crate::module::Module::default(),
+    };
+    let done = up_to_classes(&mut compiler, modules).and_then(|()| then(&mut compiler));
+    (done, compiler.missing)
+}
+
+fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
+    compiler.sound = crate::sound::scan(compiler.files.iter().map(|f| f.program));
+    if let Some((at, message)) = compiler.sound.errors.first().cloned() {
+        return compiler.fail(at, message);
+    }
+    compiler.name_all()?;
+    compiler.find_copies()?;
+    compiler.declare_all()?;
+    compiler.mark_wide()?;
+    compiler.mark_plain();
+    compiler.check_supers()?;
+    compiler.mark_shared(&modules.2)?;
+    compiler.link_classes()?;
+    compiler.check_foreign()?;
+    compiler.mark_untaken();
+    Ok(())
+}
+
+impl<'a> Compiler<'a> {
+    pub fn fail<T>(&self, at: Span, message: impl AsRef<str>) -> Res<T> {
+        self.src.fail(at, message)
+    }
+
+    /// [code] with its place, when places are asked for.
+    pub fn placed(&self, at: Span, code: String) -> String {
+        if self.places && !code.is_empty() { self.src.mark(at) + &code } else { code }
+    }
+
+    /// What went well; else it is kept, and what is written next is written as if nothing had been.
+    pub fn keep<T>(&mut self, done: Res<T>) -> Option<T> {
+        match done {
+            Ok(done) => Some(done),
+            Err(message) => {
+                if !self.errors.contains(&message) {
+                    self.errors.push(message);
+                }
+                self.frames.clear();
+                self.guards.clear();
+                self.awaiting.clear();
+                self.module.caught.clear();
+                None
+            }
+        }
+    }
+
+    /// All that is wrong, one a line, in the order it was met.
+    pub fn all_told(&mut self) -> Res<()> {
+        const MOST: usize = 20;
+        if self.errors.is_empty() {
+            return Ok(());
+        }
+        let more = self.errors.len().saturating_sub(MOST);
+        self.errors.truncate(MOST);
+        let mut text = std::mem::take(&mut self.errors).join("\n");
+        if more > 0 {
+            text += &format!("\nand {more} more");
+        }
+        Err(text)
+    }
+
+    pub fn is_subclass(&self, class: ClassId, of: ClassId) -> bool {
+        self.bases(class).any(|c| c == of)
+    }
+
+    /// The class itself, its base, and so on.
+    pub fn bases(&self, class: ClassId) -> impl Iterator<Item = ClassId> {
+        std::iter::successors(Some(class), |&c| self.classes[c].base)
+    }
+
+    pub fn own_method(&self, class: ClassId, name: &str) -> Option<&Method<'a>> {
+        self.classes[class].methods.iter().find(|m| m.name == name)
+    }
+
+    pub fn method(&self, class: ClassId, name: &str) -> Option<&Method<'a>> {
+        self.bases(class).find_map(|c| self.own_method(c, name))
+    }
+
+    pub fn field(&self, class: ClassId, name: &str) -> Option<&Field<'a>> {
+        self.classes[class].all_fields.iter().find(|f| f.name == name)
+    }
+
+    pub fn is_slot(&self, m: &Method<'a>) -> bool {
+        self.own_method(m.intro, m.name).is_some_and(|i| i.is_virtual)
+    }
+
+    /// Whether a value of the type [from] goes where [to] is needed.
+    pub fn fits(&self, to: &Type, from: &Type) -> bool {
+        if crate::closures::collects() {
+            crate::closures::flow(&mut self.fn_flows.borrow_mut(), to, from);
+        }
+        match (to, from) {
+            (Type::Ref(to), Type::Ref(from)) => self.is_subclass(from.id, to.id),
+            (Type::Interface(to), Type::Ref(from)) => self.implements(from.id, to.id),
+            (Type::Interface(to), Type::Interface(from)) => self.is_interface_under(from.id, to.id),
+            (Type::Thrown, Type::Ref(_) | Type::Interface(_) | Type::Array(_) | Type::Fn(_) | Type::I31) => true,
+            // `wtsc nulls` reads sources that a build would refuse for other reasons (a bare function given as unknown)
+            (Type::Thrown, Type::Bare(_)) if crate::nulls::collects() => true,
+            (Type::Fn(to), Type::Bare(from)) if crate::nulls::collects() => self.fits(&Type::Bare(to.clone()), &Type::Bare(from.clone())),
+            (to, Type::Null) if to.accepts_null() => true,
+            (_, Type::Never) => true,
+            // a function that takes null too, or never gives it, where one is needed that need not take it, or may give it:
+            // only while a fixer reads. In a build the two are two types of Wasm (`(ref $T)`, `(ref null $T)`): written alike.
+            (Type::Fn(to), Type::Fn(from)) | (Type::Bare(to), Type::Bare(from)) if crate::nulls::passes() => {
+                to.params.len() == from.params.len()
+                    && to.outer.as_ref().map(|o| &o.id) == from.outer.as_ref().map(|o| &o.id)
+                    && to.params.iter().zip(&from.params).all(|(to, from)| to.sure().is_same(from.sure()) && (from.is_opt() || !to.is_opt()))
+                    && to.ret.sure().is_same(from.ret.sure())
+                    && (to.ret.is_opt() || !from.ret.is_opt())
+            }
+            (Type::Opt(to), Type::Opt(from)) => self.fits(to, from),
+            (Type::Opt(to), from) => self.fits(to, from),
+            // what may be null, where null is not taken: no (`wtsc nulls` reads on, and notes the place)
+            (to, Type::Opt(from)) => (matches!(to, Type::Thrown) || crate::nulls::passes()) && self.fits(to, from),
+            (Type::Maybe(a), b) | (b, Type::Maybe(a)) if !b.is_maybe() => a.is_same(b),
+            _ => to.is_same(from),
+        }
+    }
+
+    pub fn check_fits(&mut self, at: Span, to: &Type, from: &Type) -> Res<()> {
+        if from.is_opt() && !to.accepts_null() && self.fits(to, from.sure()) {
+            return self.null_given(at, to, from);
+        }
+        if self.fits(to, from) {
+            return Ok(());
+        }
+        let why = if let (Type::Interface(i), Type::Ref(c)) = (to, from) { format!(": {} does not say `implements {}`", c.name, i.name) } else { String::new() };
+        let (from, to) = (self.types.show(from), self.types.show(to));
+        self.fail(at, format!("{from} given where {to} is needed{why}"))
+    }
+}

@@ -1,0 +1,40 @@
+# Runs once this folder is the root of its own repository.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  BINARYEN: version_132
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, binaryen: x86_64-linux }
+          - { os: windows-latest, binaryen: x86_64-windows }
+          - { os: macos-latest, binaryen: arm64-macos }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      # the Rust that the tests of link-rust ask for
+      - run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+      - name: Binaryen
+        run: |
+          mkdir -p .toolchain
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-${{ matrix.binaryen }}.tar.gz" | tar xz -C .toolchain
+          echo "$PWD/.toolchain/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
+          echo "WASM_MERGE=$PWD/.toolchain/binaryen-$BINARYEN/bin/wasm-merge" >> "$GITHUB_ENV"
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: cargo check --manifest-path compiler-wasm/Cargo.toml
+      - run: npm run hello
+      - run: npm test

@@ -1,0 +1,4 @@
+// The memory of the kernels: what the Wasm module "ffi" gives as "memory". Declared once, here: a constant is not declared twice.
+declare module "ffi" {
+  export const memory: Memory;
+}

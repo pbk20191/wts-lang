@@ -1,0 +1,18 @@
+# The atomic instructions of the language: the one table. The compiler reads it (builtins.rs), `wtsc atomic-dts` writes
+# lang/atomic.d.ts from it, and test/builtins.test.mjs reads it too.
+#
+#   names | parameters > result | instruction
+#
+# A name is the call `atomic.name(..)`. Parameters: M (an address; an offset and a memory may follow the last argument, as of
+# load_f32), i32, i64, T. A line with T is seven calls, `name_<width>`, one for each width:
+#   i32 i64 (the whole number), u8 u16 (of an i32, read without a sign), i64_u8 i64_u16 i64_u32 (of an i64, read without a sign).
+# In the instruction: {t} the type, {w} the bits of a narrow width, {u} `_u` of a narrow width, {name} the name.
+
+load | M > T | {t}.atomic.load{w}{u}
+store | M T > | {t}.atomic.store{w}
+add sub and or xor xchg | M T > T | {t}.atomic.rmw{w}.{name}{u}
+cmpxchg | M T T > T | {t}.atomic.rmw{w}.cmpxchg{u}
+notify | M i32 > i32 | memory.atomic.notify
+wait32 | M i32 i64 > i32 | memory.atomic.wait32
+wait64 | M i64 i64 > i32 | memory.atomic.wait64
+fence | > | atomic.fence

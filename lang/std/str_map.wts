@@ -1,0 +1,112 @@
+// A map from strings, as IntMap in all else. The hash is FNV-1a over pairs of UTF-16 units: each look reads the whole key once, a call of
+// charCodeAt a unit, and that is most of what a look costs (0.65 ns a unit; intoCharCodeArray costs 10 ns before the first). The map keeps
+// the hash of each of its keys (_hashes): it is compared before the strings are, and read when the map grows. A string itself has none,
+// for it is JavaScript's. Who asks for the same key again and again keeps hashOf(key) beside it and calls slotOf and setOf.
+
+export class StrMap<V> {
+  _keys: string[];
+  _values: V[];
+  /** 0: the place is free. */
+  _hashes: i32[];
+  readonly _none: V[];
+  _n: i32 = 0;
+
+  constructor(room: i32 = 8) {
+    let size = 8;
+    while (size * 3 < room * 4) size *= 2;
+    this._keys = new Array<string>(size);
+    this._values = new Array<V>(size);
+    this._hashes = new Array<i32>(size);
+    this._none = new Array<V>(1);
+  }
+
+  get length(): i32 { return this._n; }
+
+  /** Where [key] is, -1: it is not there. */
+  slot(key: string): i32 { return this._find(key, hashOf(key)); }
+  /** As slot; [hash] is hashOf(key). */
+  slotOf(key: string, hash: i32): i32 { return this._find(key, hash); }
+  has(key: string): bool { return this.slot(key) >= 0; }
+  get(key: string, otherwise: V): V {
+    const s = this.slot(key);
+    return s < 0 ? otherwise : this._values[s];
+  }
+  keyAt(slot: i32): string { return this._keys[slot]; }
+  valueAt(slot: i32): V { return this._values[slot]; }
+
+  /** The first slot in use from [from] on, -1: none is. */
+  next(from: i32): i32 {
+    const hashes = this._hashes;
+    for (let i = from; i < hashes.length; i++) if (hashes[i] != 0) return i;
+    return -1;
+  }
+
+  set(key: string, v: V): void { this.setOf(key, hashOf(key), v); }
+  /** As set; [h] is hashOf(key). */
+  setOf(key: string, h: i32, v: V): void {
+    const s = this._find(key, h);
+    if (s >= 0) { this._values[s] = v; return; }
+    if ((this._n + 1) * 4 > this._keys.length * 3) this._grow();
+    this._n++;
+    this._put(key, h, v);
+  }
+
+  /** Whether it was there. */
+  remove(key: string): bool {
+    let hole = this.slot(key);
+    if (hole < 0) return false;
+    const keys = this._keys, values = this._values, hashes = this._hashes, m = hashes.length - 1;
+    for (let i = (hole + 1) & m; hashes[i] != 0; i = (i + 1) & m) {
+      if (((i - hashes[i]) & m) < ((i - hole) & m)) continue; // it would come before its own place
+      keys[hole] = keys[i];
+      values[hole] = values[i];
+      hashes[hole] = hashes[i];
+      hole = i;
+    }
+    hashes[hole] = 0;
+    keys[hole] = "";
+    array_clear(values, hole, 1);
+    this._n--;
+    return true;
+  }
+
+  clear(): void {
+    array_fill(this._hashes, 0, 0, this._hashes.length);
+    array_fill(this._keys, 0, "", this._keys.length);
+    array_clear(this._values, 0, this._values.length);
+    this._n = 0;
+  }
+
+  _find(key: string, h: i32): i32 {
+    const hashes = this._hashes, m = hashes.length - 1;
+    for (let i = h & m; hashes[i] != 0; i = (i + 1) & m) if (hashes[i] == h && this._keys[i] === key) return i;
+    return -1;
+  }
+
+  _put(key: string, h: i32, v: V): void {
+    const hashes = this._hashes, m = hashes.length - 1;
+    let i = h & m;
+    while (hashes[i] != 0) i = (i + 1) & m;
+    hashes[i] = h;
+    this._keys[i] = key;
+    this._values[i] = v;
+  }
+
+  _grow(): void {
+    const keys = this._keys, values = this._values, hashes = this._hashes, size = keys.length * 2;
+    this._keys = new Array<string>(size);
+    this._values = new Array<V>(size);
+    this._hashes = new Array<i32>(size);
+    for (let i = 0; i < hashes.length; i++) if (hashes[i] != 0) this._put(keys[i], hashes[i], values[i]);
+  }
+}
+
+/** Never 0. */
+export function hashOf(s: string): i32 {
+  const n = s.length;
+  let h = 0x811C9DC5, i = 0;
+  for (; i + 1 < n; i += 2) h = (h ^ (s.charCodeAt(i) | s.charCodeAt(i + 1) << 16)) * 0x01000193;
+  if (i < n) h = (h ^ s.charCodeAt(i)) * 0x01000193;
+  h ^= h >>> 15;
+  return h == 0 ? 1 : h;
+}

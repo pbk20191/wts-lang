@@ -1,0 +1,21 @@
+// wk_xform_vec4 of kernels/core.simd.wat, written in the subset: dst[i] = M * src[i] for n vec4<f32>; M is a column-major mat4 at m.
+// test/simd.test.mjs holds it against the WAT.
+import './simd_env.d';
+import { memory } from "env";
+
+export function wk_xform_vec4(m: i32, src: i32, dst: i32, n: i32): void {
+  const c0 = v128.load(m), c1 = v128.load(m, 16), c2 = v128.load(m, 32), c3 = v128.load(m, 48);
+  while (n !== 0) {
+    const v = v128.load(src);
+    v128.store(dst, f32x4.add(
+      f32x4.add(
+        f32x4.mul(c0, i8x16.shuffle(v, v, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3)),
+        f32x4.mul(c1, i8x16.shuffle(v, v, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7))),
+      f32x4.add(
+        f32x4.mul(c2, i8x16.shuffle(v, v, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11)),
+        f32x4.mul(c3, i8x16.shuffle(v, v, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15)))));
+    src += 16;
+    dst += 16;
+    n -= 1;
+  }
+}

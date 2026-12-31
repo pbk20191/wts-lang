@@ -1,0 +1,49 @@
+// A list that grows: an array and how much of it is used. `list[i]` is at(i) and set(i, v). Ordinary source: a program that does not
+// import it has nothing of it, and each T has its own copy with an array of that type (no boxes).
+
+export class List<T> {
+  _a: T[];
+  _n: i32 = 0;
+
+  /** [room]: places before it grows the first time. */
+  constructor(room: i32 = 8) { this._a = new Array<T>(room); }
+
+  [i: i32]: T;
+  declare readonly [Symbol.iterator]: ByIndex<T>;
+  at(i: i32): T { assert(ltU(i, this._n), "List: no such place"); return this._a[i]; }
+  set(i: i32, v: T): void { assert(ltU(i, this._n), "List: no such place"); this._a[i] = v; }
+
+  get length(): i32 { return this._n; }
+
+  push(v: T): void {
+    if (this._n == this._a.length) this.reserve(this._n + 1);
+    this._a[this._n++] = v;
+  }
+
+  /** The last, taken off. As truncate, it leaves the place as it is: a reference there lives on until another takes it. */
+  pop(): T { assert(this._n > 0, "List: pop of an empty one"); return this._a[--this._n]; }
+
+  /** Those after move down by one. */
+  removeAt(i: i32): T {
+    const v = this.at(i);
+    array_copy(this._a, i, this._a, i + 1, --this._n - i);
+    return v;
+  }
+
+  /** Keeps the first [n]. Nothing is freed: it does not allocate when it fills again. */
+  truncate(n: i32): void { assert(leU(n, this._n), "List: truncate makes it shorter"); this._n = n; }
+  clear(): void { this._n = 0; }
+
+  /** Lets go of the array, and so of all it refers to. */
+  free(): void { this._a = new Array<T>(0); this._n = 0; }
+
+  /** Room for [n] in all; it at least doubles. */
+  reserve(n: i32): void {
+    const old = this._a;
+    if (n <= old.length) return;
+    let room = old.length * 2;
+    if (room < n) room = n;
+    if (room < 8) room = 8;
+    array_copy(this._a = new Array<T>(room), 0, old, 0, this._n);
+  }
+}

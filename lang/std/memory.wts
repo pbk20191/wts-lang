@@ -1,0 +1,49 @@
+// Views of numbers in linear memory that follow each other: v[i] is the i-th from the address. Each is an i32 when it runs and costs
+// nothing until it is used. An f32 is read as an f64 and stored as an f32, as everywhere in the engine.
+
+import './ffi.d';
+import { memory } from 'ffi';
+
+@view(4, memory, "f32")
+export class Floats { [i: i32]: f64; }
+@view(8, memory)
+export class Doubles { [i: i32]: f64; }
+@view(4, memory)
+export class Ints { [i: i32]: i32; }
+@view(8, memory)
+export class Longs { [i: i32]: i64; }
+@view(2, memory)
+export class Shorts { [i: i32]: i16; }
+@view(2, memory)
+export class UShorts { [i: i32]: u16; }
+@view(1, memory)
+export class SBytes { [i: i32]: i8; }
+@view(1, memory)
+export class Bytes { [i: i32]: u8; }
+
+@view(8, memory, "f32")
+export class Vec2f {
+  @at(0, "f32") x!: f64;
+  @at(4, "f32") y!: f64;
+  [i: i32]: f64;
+  set(x: f64, y: f64): void { this.x = x; this.y = y; }
+}
+@view(12, memory, "f32")
+export class Vec3f {
+  @at(0, "f32") x!: f64;
+  @at(4, "f32") y!: f64;
+  @at(8, "f32") z!: f64;
+  [i: i32]: f64;
+  set(x: f64, y: f64, z: f64): void { this.x = x; this.y = y; this.z = z; }
+}
+@view(16, memory, "f32")
+export class Vec4f {
+  @at(0, "f32") x!: f64;
+  @at(4, "f32") y!: f64;
+  @at(8, "f32") z!: f64;
+  @at(12, "f32") w!: f64;
+  [i: i32]: f64;
+  set(x: f64, y: f64, z: f64, w: f64): void { this.x = x; this.y = y; this.z = z; this.w = w; }
+}
+@view(64, memory, "f32")
+export class Mat4f { [i: i32]: f64; }

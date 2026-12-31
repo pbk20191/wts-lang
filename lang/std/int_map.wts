@@ -1,0 +1,96 @@
+// A map from i32: open addressing with linear probing, at most three quarters full; what is removed leaves no mark, those behind it move
+// up. A slot is a place in it: good until the next set or remove.
+//   for (let s = map.next(0); s >= 0; s = map.next(s + 1)) sum += map.valueAt(s);    in no order that means anything
+
+export class IntMap<V> {
+  _keys: i32[];
+  _values: V[];
+  _used: u8[];
+  /** One zero or null: what a removed place holds, so that it keeps nothing alive. */
+  readonly _none: V[];
+  _n: i32 = 0;
+
+  /** [room]: how many it takes before it grows the first time. */
+  constructor(room: i32 = 8) {
+    let size = 8;
+    while (size * 3 < room * 4) size *= 2;
+    this._keys = new Array<i32>(size);
+    this._values = new Array<V>(size);
+    this._used = new Array<u8>(size);
+    this._none = new Array<V>(1);
+  }
+
+  get length(): i32 { return this._n; }
+
+  /** Where [key] is, -1: it is not there. */
+  slot(key: i32): i32 {
+    const keys = this._keys, used = this._used, m = keys.length - 1;
+    for (let i = _place(key) & m; used[i] != 0; i = (i + 1) & m) if (keys[i] == key) return i;
+    return -1;
+  }
+  has(key: i32): bool { return this.slot(key) >= 0; }
+  get(key: i32, otherwise: V): V {
+    const s = this.slot(key);
+    return s < 0 ? otherwise : this._values[s];
+  }
+  keyAt(slot: i32): i32 { return this._keys[slot]; }
+  valueAt(slot: i32): V { return this._values[slot]; }
+
+  /** The first slot in use from [from] on, -1: none is. */
+  next(from: i32): i32 {
+    const used = this._used;
+    for (let i = from; i < used.length; i++) if (used[i] != 0) return i;
+    return -1;
+  }
+
+  set(key: i32, v: V): void {
+    const s = this.slot(key);
+    if (s >= 0) { this._values[s] = v; return; }
+    if ((this._n + 1) * 4 > this._keys.length * 3) this._grow();
+    this._n++;
+    this._put(key, v);
+  }
+
+  /** Whether it was there. */
+  remove(key: i32): bool {
+    let hole = this.slot(key);
+    if (hole < 0) return false;
+    const keys = this._keys, values = this._values, used = this._used, m = keys.length - 1;
+    for (let i = (hole + 1) & m; used[i] != 0; i = (i + 1) & m) {
+      if (((i - _place(keys[i])) & m) < ((i - hole) & m)) continue; // it would come before its own place
+      keys[hole] = keys[i];
+      values[hole] = values[i];
+      hole = i;
+    }
+    used[hole] = 0;
+    array_clear(values, hole, 1);
+    this._n--;
+    return true;
+  }
+
+  clear(): void {
+    array_fill(this._used, 0, 0, this._used.length);
+    array_clear(this._values, 0, this._values.length);
+    this._n = 0;
+  }
+
+  _put(key: i32, v: V): void {
+    const used = this._used, m = used.length - 1;
+    let i = _place(key) & m;
+    while (used[i] != 0) i = (i + 1) & m;
+    used[i] = 1;
+    this._keys[i] = key;
+    this._values[i] = v;
+  }
+
+  _grow(): void {
+    const keys = this._keys, values = this._values, used = this._used, size = keys.length * 2;
+    this._keys = new Array<i32>(size);
+    this._values = new Array<V>(size);
+    this._used = new Array<u8>(size);
+    for (let i = 0; i < used.length; i++) if (used[i] != 0) this._put(keys[i], values[i]);
+  }
+}
+
+/** Keys that follow each other land apart, and the high bits of one count. */
+function _place(key: i32): i32 { const h = key * 0x9E3779B1; return h ^ (h >>> 15); }

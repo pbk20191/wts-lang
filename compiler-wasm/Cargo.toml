@@ -1,0 +1,32 @@
+# PROBE (measurement only): the core of wtsc as a Wasm module. Not a real split: the sources are those of ../compiler/src, taken by
+# #[path]; build.rs rewrites files.rs so that it reads from a map of texts instead of the disk.
+[package]
+name = "wtsc-core-wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+opt-level = 3
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
+
+[workspace]
+
+[dependencies]
+oxc_allocator = "0.165.1"
+oxc_ast = "0.165.1"
+oxc_ast_visit = "0.165.1"
+oxc_parser = "0.165.1"
+oxc_span = "0.165.1"
+oxc_syntax = "0.165.1"
+# foreign.rs reads the types of another module (no file is read here: --wasm is not passed)
+wasmparser = "=0.263.0"

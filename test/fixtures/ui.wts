@@ -1,0 +1,247 @@
+// the UI's layout core of S60/S64 (engine.wax, 181 lines of Wax) in the strict subset of TypeScript that wtsc.mjs turns into
+// WAT. A class is a struct of Wasm GC, `extends` is a subtype, a method that a subclass overrides is a slot of the made table.
+// Inset is a box of the program's own: a subclass like those of the library.
+let nLayouts: i32 = 0;
+let nGeometry: i32 = 0;
+
+function finite(v: f64): bool { return v - v == 0.0; }
+function clamp(v: f64, lo: f64, hi: f64): f64 {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+function max0(v: f64): f64 { return v > 0.0 ? v : 0.0; }
+
+@open class Node extends VObject {
+  x: f64 = 0; y: f64 = 0; width: f64 = 0; height: f64 = 0;
+  minW: f64 = 0; maxW: f64 = 0; minH: f64 = 0; maxH: f64 = 0;
+  parent: Node | null = null;
+  first: Node | null = null; last: Node | null = null; next: Node | null = null; prev: Node | null = null;
+  count: i32 = 0; needs: bool = true; flex: i32 = 0; tight: bool = false;
+
+  /** Its size from its limits; its children laid out and placed. */
+  @open performLayout(): void {}
+  /** How deep the deepest box under the point is: 0 the point is outside. */
+  @open hit(x: f64, y: f64): i32 { return this.hitChildren(x, y, 0.0); }
+
+  hitChildren(x: f64, y: f64, dy: f64): i32 {
+    if (x < 0.0 || x >= this.width || y < 0.0 || y >= this.height) return 0;
+    let best = 0;
+    let c = this.first;
+    while (c !== null) {
+      const d = c.hit(x - c.x, y + dy - c.y);
+      if (d > best) best = d;
+      c = c.next;
+    }
+    return best + 1;
+  }
+  mark(): void {
+    let a: Node | null = this;
+    while (a !== null) {
+      if (a.needs) return;
+      a.needs = true;
+      a = a.parent;
+    }
+  }
+  add(c: Node): void {
+    const l = this.last;
+    c.parent = this;
+    c.prev = l;
+    if (l === null) this.first = c; else l.next = c;
+    this.last = c;
+    this.count += 1;
+    this.mark();
+  }
+  addFlex(c: Node, flex: i32, tight: bool): void { c.flex = flex; c.tight = tight; this.add(c); }
+  layout(minW: f64, maxW: f64, minH: f64, maxH: f64): void {
+    if (!this.needs && minW == this.minW && maxW == this.maxW && minH == this.minH && maxH == this.maxH) return;
+    this.minW = minW; this.maxW = maxW; this.minH = minH; this.maxH = maxH;
+    const ow = this.width;
+    const oh = this.height;
+    this.performLayout();
+    this.width = clamp(this.width, minW, maxW);
+    this.height = clamp(this.height, minH, maxH);
+    this.needs = false;
+    nLayouts += 1;
+    if (ow != this.width || oh != this.height) nGeometry += 1;
+  }
+  place(x: f64, y: f64): void {
+    if (this.x == x && this.y == y) return;
+    this.x = x; this.y = y;
+    nGeometry += 1;
+  }
+  layMain(h: bool, mLo: f64, mHi: f64, cLo: f64, cHi: f64): void {
+    if (h) this.layout(mLo, mHi, cLo, cHi); else this.layout(cLo, cHi, mLo, mHi);
+  }
+  checksum(): f64 {
+    let s = this.x + this.y * 3.0 + this.width * 7.0 + this.height * 11.0;
+    let c = this.first;
+    while (c !== null) { s += c.checksum(); c = c.next; }
+    return s;
+  }
+}
+
+class Sized extends Node {
+  w: f64; h: f64;
+  constructor(w: f64, h: f64) { super(); this.w = w; this.h = h; }
+  override performLayout(): void { this.width = this.w; this.height = this.h; }
+  set(w: f64, h: f64): void { this.w = w; this.h = h; this.mark(); }
+}
+
+class Padding extends Node {
+  l: f64; t: f64; r: f64; b: f64;
+  constructor(l: f64, t: f64, r: f64, b: f64) { super(); this.l = l; this.t = t; this.r = r; this.b = b; }
+  override performLayout(): void {
+    const h = this.l + this.r;
+    const v = this.t + this.b;
+    const c = this.first;
+    if (c === null) { this.width = h; this.height = v; return; }
+    c.layout(max0(this.minW - h), max0(this.maxW - h), max0(this.minH - v), max0(this.maxH - v));
+    c.place(this.l, this.t);
+    this.width = c.width + h; this.height = c.height + v;
+  }
+}
+
+// main: 0 start 1 end 2 center 3 between 4 around 5 evenly; cross: 0 start 1 end 2 center 3 stretch. axis 0: a row.
+@open class Flex extends Node {
+  axis: i32; main: i32; cross: i32; shrink: bool; gap: f64;
+  constructor(axis: i32, main: i32, cross: i32, shrink: bool, gap: f64) {
+    super();
+    this.axis = axis; this.main = main; this.cross = cross; this.shrink = shrink; this.gap = gap;
+  }
+  override performLayout(): void {
+    const h = this.axis == 0;
+    const mainMax = h ? this.maxW : this.maxH;
+    const mainMin = h ? this.minW : this.minH;
+    const crossMin = h ? this.minH : this.minW;
+    const crossMax = h ? this.maxH : this.maxW;
+    const bounded = finite(mainMax);
+    const stretch = this.cross == 3 && finite(crossMax);
+    const cLo = stretch ? crossMax : 0.0;
+    let used = 0.0;
+    let fl = 0;
+    let count = 0;
+    let c = this.first;
+    while (c !== null) {
+      count += 1;
+      if (c.flex > 0 && bounded) fl += c.flex;
+      else {
+        c.layMain(h, 0.0, Infinity, cLo, crossMax);
+        used += h ? c.width : c.height;
+      }
+      c = c.next;
+    }
+    if (count > 1) used += this.gap * f64(count - 1);
+    if (fl > 0) {
+      const free = mainMax - used;
+      const per = free > 0.0 ? free / f64(fl) : 0.0;
+      c = this.first;
+      while (c !== null) {
+        if (c.flex > 0) {
+          const share = per * f64(c.flex);
+          c.layMain(h, c.tight ? share : 0.0, share, cLo, crossMax);
+          used += h ? c.width : c.height;
+        }
+        c = c.next;
+      }
+    }
+    const mainSize = clamp(this.shrink || !bounded ? used : mainMax, mainMin, mainMax);
+    let crossSize = 0.0;
+    c = this.first;
+    while (c !== null) {
+      const e = h ? c.height : c.width;
+      if (e > crossSize) crossSize = e;
+      c = c.next;
+    }
+    crossSize = stretch ? crossMax : clamp(crossSize, crossMin, crossMax);
+    if (h) { this.width = mainSize; this.height = crossSize; } else { this.width = crossSize; this.height = mainSize; }
+    const free = mainSize - used;
+    let lead = 0.0;
+    let between = this.gap;
+    if (free > 0.0) {
+      const m = this.main;
+      const cn = f64(count);
+      if (m == 1) lead = free;
+      if (m == 2) lead = free * 0.5;
+      if (m == 3 && count > 1) between += free / (cn - 1.0);
+      if (m == 4) { lead = free / cn * 0.5; between += free / cn; }
+      if (m == 5) { lead = free / (cn + 1.0); between += free / (cn + 1.0); }
+    }
+    let at = lead;
+    const cr = this.cross;
+    c = this.first;
+    while (c !== null) {
+      const cm = h ? c.width : c.height;
+      const cc = h ? c.height : c.width;
+      let co = 0.0;
+      if (cr == 1) co = crossSize - cc;
+      if (cr == 2) co = (crossSize - cc) * 0.5;
+      if (h) c.place(at, co); else c.place(co, at);
+      at += cm + between;
+      c = c.next;
+    }
+  }
+}
+
+// A Flex whose children are moved up by `offset` when hit: two steps below Node, laid out as its parent is.
+class Scroll extends Flex {
+  offset: f64 = 0;
+  override hit(x: f64, y: f64): i32 { return this.hitChildren(x, y, this.offset); }
+}
+
+// ---- what a game adds: a kind of its own, in the same language
+class Inset extends Node {
+  by: f64;
+  constructor(by: f64) { super(); this.by = by; }
+  override performLayout(): void {
+    const c = this.first!;
+    c.layout(0.0, this.maxW - this.by * 2.0, 0.0, this.maxH - this.by * 2.0);
+    c.place(this.by, this.by);
+    this.width = c.width + this.by * 2.0;
+    this.height = c.height + this.by * 2.0;
+  }
+  override hit(x: f64, y: f64): i32 {
+    if (x < 0.0 || x >= this.width || y < 0.0 || y >= this.height) return 0;
+    const c = this.first!;
+    return c.hit(x - c.x, y - c.y) + 1;
+  }
+}
+
+export let root: Node | null = null;
+
+/** The list of S60: a row is Padding(4) > Flex row [Sized 24x24, flex 1: Sized, Sized 60x20, tail > Sized 16x16]. */
+export function build(rows: i32, custom: bool): void {
+  const list = new Flex(1, 0, 3, false, 0.0);
+  for (let i = 0; i < rows; i++) {
+    const row = new Flex(0, 0, 2, false, 4.0);
+    row.add(new Sized(24.0, 24.0));
+    row.addFlex(new Sized(0.0, 20.0), 1, true);
+    row.add(new Sized(60.0, 20.0));
+    let tail: Node;
+    if (custom) tail = new Inset(1.0); else tail = new Padding(1.0, 1.0, 1.0, 1.0);
+    tail.add(new Sized(16.0, 16.0));
+    row.add(tail);
+    const pad = new Padding(4.0, 4.0, 4.0, 4.0);
+    pad.add(row);
+    list.add(pad);
+  }
+  root = list;
+}
+/** The window's width changes every frame: every box that depends on it is laid out again. */
+export function full(frames: i32): void {
+  const r = root!;
+  for (let f = 0; f < frames; f++) r.layout(800.0 + f64(f & 1), 800.0 + f64(f & 1), 100000.0, 100000.0);
+}
+export function checksum(): f64 { return root!.checksum(); }
+export function layouts(): i32 { return nLayouts; }
+export function hitAt(x: f64, y: f64): i32 { return root!.hit(x, y); }
+/** Ten boxes of 100 x 20 in a Scroll of 100 x 50, the sixth in a Padding (one deeper): what is under (50, y) when scrolled by `offset`. */
+export function scrollHit(offset: f64, y: f64): i32 {
+  const s = new Scroll(1, 0, 3, false, 0.0);
+  for (let i = 0; i < 10; i++) {
+    if (i == 5) { const p = new Padding(0.0, 0.0, 0.0, 0.0); p.add(new Sized(100.0, 20.0)); s.add(p); } else s.add(new Sized(100.0, 20.0));
+  }
+  s.layout(100.0, 100.0, 50.0, 50.0);
+  s.offset = offset;
+  return s.hit(50.0, y);
+}

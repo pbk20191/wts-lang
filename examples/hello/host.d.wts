@@ -1,0 +1,5 @@
+// What the host gives to hello.wts: the name of the module and of each export is what the Wasm module imports ("host" "print").
+// A file of its own, .d.wts: TypeScript takes `declare module` as a new module only in a file without imports and exports.
+declare module "host" {
+  export function print(text: string): void;
+}

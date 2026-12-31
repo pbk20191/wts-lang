@@ -1,0 +1,40 @@
+// a growing list, three ways. (1) List<T>: one copy a type. (2) AnyList: one copy for all, of the base class, and a
+// cast where a kind is needed. (3) for numbers the one copy needs a box around each.
+@open class Item { v: f64; constructor(v: f64) { this.v = v; } }
+class Wide extends Item { w: f64; constructor(v: f64, w: f64) { super(v); this.w = w; } }
+class Box extends Item { constructor(v: f64) { super(v); } }
+
+class List<T> {
+  items: T[]; n: i32 = 0;
+  constructor(cap: i32) { this.items = new Array<T>(cap); }
+  push(v: T): void {
+    if (this.n == this.items.length) { const more = new Array<T>(this.n * 2 + 4); for (let i = 0; i < this.n; i++) more[i] = this.items[i]; this.items = more; }
+    this.items[this.n] = v; this.n += 1;
+  }
+  get(i: i32): T { return this.items[i]; }
+}
+class AnyList {
+  items: Item[]; n: i32 = 0;
+  constructor(cap: i32) { this.items = new Array<Item>(cap); }
+  push(v: Item): void {
+    if (this.n == this.items.length) { const more = new Array<Item>(this.n * 2 + 4); for (let i = 0; i < this.n; i++) more[i] = this.items[i]; this.items = more; }
+    this.items[this.n] = v; this.n += 1;
+  }
+  get(i: i32): Item { return this.items[i]; }
+}
+function largest<T extends number>(a: T, b: T): T { return a > b ? a : b; }
+
+let wides: List<Wide> | null = null;
+let widesAny: AnyList | null = null;
+let nums: List<f64> | null = null;
+let numsBoxed: AnyList | null = null;
+export function fill(n: i32): void {
+  const a = new List<Wide>(0), b = new AnyList(0), c = new List<f64>(0), d = new AnyList(0);
+  for (let i = 0; i < n; i++) { const x = f64(i % 97); a.push(new Wide(x, x * 0.5)); b.push(new Wide(x, x * 0.5)); c.push(x); d.push(new Box(x)); }
+  wides = a; widesAny = b; nums = c; numsBoxed = d;
+}
+export function sumCopy(k: i32): f64 { const l = wides!; let s = 0.0; for (let r = 0; r < k; r++) for (let i = 0; i < l.n; i++) s += l.get(i).w; return s; }
+export function sumCast(k: i32): f64 { const l = widesAny!; let s = 0.0; for (let r = 0; r < k; r++) for (let i = 0; i < l.n; i++) s += (l.get(i) as Wide).w; return s; }
+export function sumNum(k: i32): f64 { const l = nums!; let s = 0.0; for (let r = 0; r < k; r++) for (let i = 0; i < l.n; i++) s += l.get(i); return s; }
+export function sumBoxed(k: i32): f64 { const l = numsBoxed!; let s = 0.0; for (let r = 0; r < k; r++) for (let i = 0; i < l.n; i++) s += l.get(i).v; return s; }
+export function big(a: i32, b: i32, x: f64, y: f64): f64 { return f64(largest<i32>(a, b)) + largest<f64>(x, y); }
