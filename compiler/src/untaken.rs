@@ -63,8 +63,8 @@ impl<'a> Compiler<'a> {
     /// The functions and classes that are named, and only where the build does not go.
     pub fn mark_untaken(&mut self) {
         let mut scan = Scan::default();
-        // what names what: by the function or class of the top of a file that the name stands in (None: outside of them)
-        let mut taken: Vec<(Rc<str>, Option<Rc<str>>)> = Vec::new();
+        // the names, and after each statement of the top of a file, how many there were and the function or class it declares
+        let mut ends = Vec::new();
         for file in &self.files {
             for s in &file.program.body {
                 let declared = match s {
@@ -76,13 +76,20 @@ impl<'a> Compiler<'a> {
                     Some(Declaration::ClassDeclaration(c)) => c.id.as_ref(),
                     _ => None,
                 };
-                let owner = owner.and_then(|id| self.unique(id.name.as_str(), id.span));
                 scan.visit_statement(s);
-                taken.extend(scan.taken.drain(..).filter_map(|(name, at)| self.unique(name, at)).map(|name| (name, owner.clone())));
+                ends.push((scan.taken.len(), owner));
             }
         }
         if scan.untaken.is_empty() || self.export_all {
             return;
+        }
+        // what names what: by the function or class of the top of a file that the name stands in (None: outside of them)
+        let mut taken: Vec<(Rc<str>, Option<Rc<str>>)> = Vec::new();
+        let mut from = 0;
+        for (end, owner) in ends {
+            let owner = owner.and_then(|id| self.unique(id.name.as_str(), id.span));
+            taken.extend(scan.taken[from..end].iter().filter_map(|&(name, at)| self.unique(name, at)).map(|name| (name, owner.clone())));
+            from = end;
         }
         let kept: HashSet<Rc<str>> = self.functions.iter().filter(|f| f.exported.is_some()).map(|f| f.name.clone()).collect();
         let named: HashSet<Rc<str>> = scan.untaken.iter().filter_map(|(name, at)| self.unique(name, *at)).filter(|name| !kept.contains(name)).collect();

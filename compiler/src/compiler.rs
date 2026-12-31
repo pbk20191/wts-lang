@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, Function, MethodDefinition, TSIndexSignature};
+use oxc_ast::ast::{Expression, Function, MethodDefinition, Program, TSIndexSignature};
 use oxc_span::Span;
 
 use crate::constants::Constant;
@@ -292,7 +292,7 @@ pub struct Compiler<'a> {
     /// What the editor is told of: the type of each expression, by where it stands (hints.rs).
     pub hints: Option<HashMap<(u32, u32), Type>>,
     pub depth: usize,
-    pub cells: Cells,
+    pub cells: Rc<Cells>,
     /// What the first part of a constructor hands to the rest.
     pub splits: HashMap<ClassId, Vec<(&'a str, Local)>>,
     /// The function being written, after those around it when it is a closure.
@@ -340,7 +340,7 @@ pub struct Compiler<'a> {
     /// The value of the assignment whose place is being found (sound.rs: null to a field).
     pub assigned: Option<&'a oxc_ast::ast::Expression<'a>>,
     pub whens: crate::features::Whens,
-    pub sound: crate::sound::Sound,
+    pub sound: Rc<crate::sound::Sound>,
     /// Functions and classes that are named only where the build does not go: not written (untaken.rs).
     pub unwritten: HashSet<Rc<str>>,
     /// Tables, tags, memories of our own, globals of the border, several results (module.rs).
@@ -364,13 +364,17 @@ pub struct Made {
 }
 
 pub fn compile(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, places: bool) -> Res<Made> {
-    let made = with_classes(entries, modules, export_all, |compiler| {
+    let allocator = Allocator::default();
+    let loaded = Loaded::new(&allocator, entries, modules)?;
+    let mut generics = true;
+    let made = with_loaded(&loaded, modules, export_all, |compiler| {
         compiler.places = places;
         let module = compiler.module(&shown(entries))?;
         let module = compiler.number_sites(module);
+        generics = compiler.has_generics();
         Ok(Made { wat: module, codes: compiler.table_of_codes(), names: compiler.table_of_names(), meta: compiler.meta()? })
     })?;
-    check_unbuilt(entries, modules, export_all)?;
+    check_unbuilt(&loaded, modules, export_all, generics)?;
     Ok(made)
 }
 
@@ -381,12 +385,16 @@ pub static CHECK_COPIES: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// a generic, in a copy of its own whose types are what the parameters extend (`unknown` where they extend nothing); and the side
 /// of a condition of the build (`$wts.feature.x`, `When<"define.NAME", T>`) that it does not take, in a reading with that feature or
 /// bool the other way, one at a time. What these readings make is thrown away: the module is that of the build alone.
-pub fn check_unbuilt(entries: &[PathBuf], modules: &ModuleTable, export_all: bool) -> Res<()> {
-    let read = || with_classes(entries, modules, export_all, |compiler| compiler.module("").map(|_| ()));
-    CHECK_COPIES.store(true, std::sync::atomic::Ordering::Relaxed);
-    let copies = read();
-    CHECK_COPIES.store(false, std::sync::atomic::Ordering::Relaxed);
-    copies?;
+/// [generics]: the files have a generic that is not a method, which the reading for the check of generics makes a copy of (a
+/// reading without one would read what the build did, as the build did).
+pub fn check_unbuilt(loaded: &Loaded, modules: &ModuleTable, export_all: bool, generics: bool) -> Res<()> {
+    let read = || with_loaded(loaded, modules, export_all, |compiler| compiler.module("").map(|_| ()));
+    if generics {
+        CHECK_COPIES.store(true, std::sync::atomic::Ordering::Relaxed);
+        let copies = read();
+        CHECK_COPIES.store(false, std::sync::atomic::Ordering::Relaxed);
+        copies?;
+    }
     let mut done = std::collections::BTreeSet::new();
     while let Some(part) = crate::features::all_asked().into_iter().find(|p| !done.contains(p)) {
         done.insert(part.clone());
@@ -413,12 +421,41 @@ pub fn import_graph(entries: &[PathBuf], modules: &ModuleTable) -> Res<Vec<(Path
 ///
 /// A copy of a generic class that is written nowhere and that an inference needs (`new Box(5)`) is noted, and all is read again with
 /// it: classes are known before anything is translated. A copy that asks for another, and so on, stops at [DEEPEST].
-pub fn with_classes<T>(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, mut then: impl FnMut(&mut Compiler) -> Res<T>) -> Res<T> {
-    const DEEPEST: usize = 32;
+pub fn with_classes<T>(entries: &[PathBuf], modules: &ModuleTable, export_all: bool, then: impl FnMut(&mut Compiler) -> Res<T>) -> Res<T> {
     let allocator = Allocator::default();
+    with_loaded(&Loaded::new(&allocator, entries, modules)?, modules, export_all, then)
+}
+
+/// The files of a build, read and parsed once for all its readings, and what is read off their texts alone; each reading takes a copy
+/// of the files whose names it joins itself.
+pub struct Loaded<'a> {
+    arena: &'a Allocator,
+    places: Vec<(String, usize)>,
+    text: &'a str,
+    files: Vec<File<'a>>,
+    sound: std::cell::OnceCell<Rc<crate::sound::Sound>>,
+    fields: std::cell::OnceCell<Vec<(Span, String)>>,
+    enums: std::cell::OnceCell<Vec<(Span, String)>>,
+    cells: std::cell::OnceCell<Rc<Cells>>,
+}
+
+impl<'a> Loaded<'a> {
+    pub fn new(arena: &'a Allocator, entries: &[PathBuf], modules: &ModuleTable) -> Res<Loaded<'a>> {
+        let (src, files) = load(arena, entries, modules)?;
+        Ok(Loaded { arena, places: src.files, text: src.text, files, sound: Default::default(), fields: Default::default(), enums: Default::default(), cells: Default::default() })
+    }
+
+    fn programs(&self) -> impl Iterator<Item = &'a Program<'a>> + Clone + '_ {
+        self.files.iter().map(|f| f.program)
+    }
+}
+
+/// [with_classes], of files that are read already.
+pub fn with_loaded<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bool, mut then: impl FnMut(&mut Compiler) -> Res<T>) -> Res<T> {
+    const DEEPEST: usize = 32;
     let mut copies: Vec<Missing> = Vec::new();
     loop {
-        let (done, missing) = one_reading(&allocator, entries, modules, export_all, copies.clone(), &mut then);
+        let (done, missing) = one_reading(loaded, modules, export_all, copies.clone(), &mut then);
         let before = copies.len();
         for one in missing {
             if !copies.iter().any(|c| c.name == one.name) {
@@ -443,16 +480,13 @@ pub struct Missing {
     pub round: usize,
 }
 
-fn one_reading<'a, T>(allocator: &'a Allocator, entries: &[PathBuf], modules: &ModuleTable, export_all: bool, copies: Vec<Missing>, then: &mut impl FnMut(&mut Compiler) -> Res<T>) -> (Res<T>, Vec<Missing>) {
-    let (src, files) = match load(allocator, entries, modules) {
-        Ok(loaded) => loaded,
-        Err(e) => return (Err(e), Vec::new()),
-    };
+fn one_reading<'a, T>(loaded: &Loaded<'a>, modules: &ModuleTable, export_all: bool, copies: Vec<Missing>, then: &mut impl FnMut(&mut Compiler) -> Res<T>) -> (Res<T>, Vec<Missing>) {
+    let (allocator, src, files) = (loaded.arena, Source::new(loaded.places.clone(), loaded.text), loaded.files.clone());
     let foreign = match crate::foreign::Foreign::load() {
         Ok(foreign) => foreign,
         Err(e) => return (Err(e), Vec::new()),
     };
-    let cells = find_cells(files.iter().map(|f| f.program));
+    let cells = loaded.cells.get_or_init(|| Rc::new(find_cells(loaded.programs()))).clone();
     let mut compiler = Compiler {
         arena: allocator,
         src,
@@ -513,7 +547,7 @@ fn one_reading<'a, T>(allocator: &'a Allocator, entries: &[PathBuf], modules: &M
         nulls: crate::nulls::Nulls::default(),
         assigned: None,
         whens: crate::features::Whens::default(),
-        sound: crate::sound::Sound::default(),
+        sound: Rc::default(),
         unwritten: HashSet::new(),
         asked_sites: Vec::new(),
         copies,
@@ -522,12 +556,12 @@ fn one_reading<'a, T>(allocator: &'a Allocator, entries: &[PathBuf], modules: &M
         hints: None,
         module: crate::module::Module::default(),
     };
-    let done = up_to_classes(&mut compiler, modules).and_then(|()| then(&mut compiler));
+    let done = up_to_classes(&mut compiler, loaded, modules).and_then(|()| then(&mut compiler));
     (done, compiler.missing)
 }
 
-fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
-    compiler.sound = crate::sound::scan(compiler.files.iter().map(|f| f.program));
+fn up_to_classes(compiler: &mut Compiler, loaded: &Loaded, modules: &ModuleTable) -> Res<()> {
+    compiler.sound = loaded.sound.get_or_init(|| Rc::new(crate::sound::scan(loaded.programs()))).clone();
     if let Some((at, message)) = compiler.sound.errors.first().cloned() {
         return compiler.fail(at, message);
     }
@@ -535,10 +569,10 @@ fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
     compiler.find_copies()?;
     compiler.declare_all()?;
     // after the types of the fields, which say more of a field that is wrong
-    if let Some((at, message)) = crate::fields::scan(compiler.files.iter().map(|f| f.program)).first().cloned() {
+    if let Some((at, message)) = loaded.fields.get_or_init(|| crate::fields::scan(loaded.programs())).first().cloned() {
         return compiler.fail(at, message);
     }
-    if let Some((at, message)) = crate::enums::scan(compiler.files.iter().map(|f| f.program)).first().cloned() {
+    if let Some((at, message)) = loaded.enums.get_or_init(|| crate::enums::scan(loaded.programs())).first().cloned() {
         return compiler.fail(at, message);
     }
     compiler.mark_wide()?;
@@ -557,6 +591,11 @@ fn up_to_classes(compiler: &mut Compiler, modules: &ModuleTable) -> Res<()> {
 }
 
 impl<'a> Compiler<'a> {
+    /// A generic of the top of a file, not a method: what the check of generics makes a copy of (generics.rs, check_copies).
+    pub fn has_generics(&self) -> bool {
+        self.templates.keys().any(|base| !self.methods_of.contains_key(base))
+    }
+
     pub fn fail<T>(&self, at: Span, message: impl AsRef<str>) -> Res<T> {
         self.src.fail(at, message)
     }
