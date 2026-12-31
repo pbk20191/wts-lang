@@ -50,6 +50,9 @@ npm test
 `cargo build --profile dist` (`npm run build:dist`, `compiler/target/dist/wtsc`): LTO and one unit of code, two minutes, a binary a
 fifth smaller.
 
+`wtsc build` keeps each build in `.wts-cache/` beside the first file given, and reads the same build back from there (env `WTSC_CACHE=off`
+turns it off; `wtsc cache clean` empties it; docs/language.md, section 22).
+
 A module runs where Wasm GC does; each feature beyond that is named at the build and is off unless it is: `exceptions`, `jsString`,
 `threads`, `memory64`, `multiMemory`, `relaxedSimd`, `jspi` .. (docs/language.md has the table with the browsers).
 

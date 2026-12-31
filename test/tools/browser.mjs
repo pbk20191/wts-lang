@@ -28,9 +28,9 @@ const TOKEN = randomBytes(16).toString('hex'), TMP = tmpdir(), PROGRAMS = /^(wts
 const env = { ...Object.fromEntries(['WTSC', 'WASM_OPT', 'WASM_MERGE'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
 /** Only what the tests make for themselves is written. */
 const ours = (path) => { const p = resolve(path); if (!p.startsWith(join(TMP, 'wts-lang-'))) throw new Error(`${path}: not a folder of the tests`); return p; };
-const run = ({ command, args, env: more }) => new Promise((done) => {
+const run = ({ command, args, env: more, cwd }) => new Promise((done) => {
   if (!PROGRAMS.test(basename(command))) throw new Error(`${command}: not run for a page`);
-  const child = spawn(command, args, { env: { ...process.env, ...Object.fromEntries(Object.entries(more).filter(([k]) => /^(WTSC|WTS|WASM)_?/.test(k))) }, windowsHide: true }), out = [[], []];
+  const child = spawn(command, args, { env: { ...process.env, ...Object.fromEntries(Object.entries(more).filter(([k]) => /^(WTSC|WTS|WASM)_?/.test(k))) }, cwd: cwd && ours(cwd), windowsHide: true }), out = [[], []];
   child.stdout.on('data', (d) => out[0].push(d)); child.stderr.on('data', (d) => out[1].push(d));
   child.on('error', (e) => done({ status: null, error: { message: e.message }, stdout: '', stderr: '' }));
   child.on('close', (status) => done({ status, stdout: Buffer.concat(out[0]).toString(), stderr: Buffer.concat(out[1]).toString() }));

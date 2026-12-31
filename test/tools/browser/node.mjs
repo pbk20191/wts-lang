@@ -15,8 +15,21 @@ export const process = { env: start.env, platform: start.platform, pid: start.pi
 globalThis.process = process;
 
 // node:child_process, node:fs, node:os, node:module, node:url
-export const spawnSync = (command, args = [], options = {}) => ask({ do: 'run', command, args, env: options.env ?? process.env });
-export const spawn = () => { throw new Error('spawn: not in a browser'); };
+export const spawnSync = (command, args = [], options = {}) => ask({ do: 'run', command, args, env: options.env ?? process.env, cwd: options.cwd });
+/** A program that runs while this thread goes on: what it said comes when it ends (several at once are several requests). */
+export function spawn(command, args = [], options = {}) {
+  const on = { data: [[], []], error: [], close: [] };
+  const stream = (i) => ({ on: (what, f) => { if (what === 'data') on.data[i].push(f); } });
+  const child = { stdout: stream(0), stderr: stream(1), on: (what, f) => { on[what]?.push(f); return child; } };
+  fetch(`${root}do`, { method: 'POST', body: JSON.stringify({ do: 'run', command, args, env: options.env ?? process.env, cwd: options.cwd }) })
+    .then((r) => (r.ok ? r.json() : r.text().then((t) => { throw new Error(t); })))
+    .then((r) => {
+      if (r.error) return on.error.forEach((f) => f(new Error(r.error.message)));
+      [r.stdout, r.stderr].forEach((text, i) => { if (text) on.data[i].forEach((f) => f(text)); });
+      on.close.forEach((f) => f(r.status));
+    }, (e) => on.error.forEach((f) => f(e)));
+  return child;
+}
 const inText = (bytes, as) => (as === 'latin1' ? Array.from(bytes, (b) => String.fromCharCode(b)).join('') : new TextDecoder().decode(bytes));
 export function readFileSync(path, options) {
   const bytes = ask({ do: 'read', path }, true), as = options?.encoding ?? options;

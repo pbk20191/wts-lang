@@ -404,6 +404,11 @@ pub fn all_files(entries: &[PathBuf], modules: &ModuleTable) -> Res<Vec<PathBuf>
     Ok(load(&Allocator::default(), entries, modules)?.1.into_iter().map(|f| f.path).collect())
 }
 
+/// Every file that goes into the module of [entries], and what each imports (`wtsc files --graph`).
+pub fn import_graph(entries: &[PathBuf], modules: &ModuleTable) -> Res<Vec<(PathBuf, Vec<PathBuf>)>> {
+    Ok(crate::files::graph(&load(&Allocator::default(), entries, modules)?.1))
+}
+
 /// Reads the files up to their classes, the classes' tables and what the functions are; [then] makes something of them.
 ///
 /// A copy of a generic class that is written nowhere and that an inference needs (`new Box(5)`) is noted, and all is read again with
